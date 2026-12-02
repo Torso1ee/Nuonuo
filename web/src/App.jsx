@@ -82,7 +82,7 @@ export default function App() {
         {!inReview && (
           <nav className="nav" aria-label="主导航">
             <div className="brand">
-              <div className="brand-mark">忆</div>
+              <img className="brand-mark" src="/icon.png" alt="" />
               <div>
                 知识记忆
                 <small>智能复习系统</small>
