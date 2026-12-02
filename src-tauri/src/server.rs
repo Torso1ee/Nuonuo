@@ -633,6 +633,11 @@ async fn settings_update(State(st): St, Extension(a): Extension<Actor>, b: Bytes
             return Err(invalid("ai_provider", "未知的 AI 服务类型"));
         }
     }
+    if let Some(a) = opt_string(&v, "close_action", 10)? {
+        if !["ask", "tray", "exit"].contains(&a.as_str()) {
+            return Err(invalid("close_action", "必须是 ask、tray 或 exit"));
+        }
+    }
     opt_string(&v, "ai_base_url", 500)?;
     opt_string(&v, "ai_api_key", 500)?;
     opt_string(&v, "ai_model", 200)?;

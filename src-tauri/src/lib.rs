@@ -29,11 +29,13 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
 const DEFAULT_PORT: u16 = 5170;
+const TO_TRAY: &str = "最小化到托盘";
+const TO_EXIT: &str = "退出程序";
 
 fn port() -> u16 {
     std::env::var("KB_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT)
@@ -217,12 +219,47 @@ pub fn run() {
                 })
                 .build()?;
 
-            // 关闭窗口时最小化到托盘，保证复习提醒继续工作
+            // 关闭窗口：按设置最小化到托盘或退出；首次关闭时询问并记住选择
             let w2 = window.clone();
+            let close_state = state.clone();
+            let close_handle = handle.clone();
             window.on_window_event(move |e| {
                 if let WindowEvent::CloseRequested { api, .. } = e {
                     api.prevent_close();
-                    let _ = w2.hide();
+                    let action = settings::get(&close_state.conn()).map(|s| s.close_action).unwrap_or_else(|_| "ask".into());
+                    match action.as_str() {
+                        "exit" => close_handle.exit(0),
+                        "tray" => {
+                            let _ = w2.hide();
+                        }
+                        _ => {
+                            let (w3, st, app) = (w2.clone(), close_state.clone(), close_handle.clone());
+                            close_handle
+                                .dialog()
+                                .message("关闭窗口后，知识记忆可以继续在系统托盘中运行，以便按时发送复习提醒、供 AI 工具连接。
+
+你的选择会被记住，之后可在\"设置 → 考试与提醒 → 窗口\"中修改。")
+                                .title("关闭知识记忆")
+                                .parent(&w2)
+                                .buttons(MessageDialogButtons::YesNoCancelCustom(TO_TRAY.into(), TO_EXIT.into(), "取消".into()))
+                                .show_with_result(move |r| {
+                                    let choice = match r {
+                                        MessageDialogResult::Yes => "tray",
+                                        MessageDialogResult::No => "exit",
+                                        MessageDialogResult::Custom(t) if t == TO_TRAY => "tray",
+                                        MessageDialogResult::Custom(t) if t == TO_EXIT => "exit",
+                                        _ => return,
+                                    };
+                                    let _ = settings::update(&st.conn(), &serde_json::from_value(serde_json::json!({ "close_action": choice })).unwrap());
+                                    if choice == "exit" {
+                                        app.exit(0);
+                                    } else {
+                                        let _ = w3.hide();
+                                        let _ = app.notification().builder().title("知识记忆仍在后台运行").body("点击托盘图标可重新打开；右键托盘图标选择\"退出\"可完全关闭。").show();
+                                    }
+                                });
+                        }
+                    }
                 }
             });
 

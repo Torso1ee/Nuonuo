@@ -5,11 +5,11 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN, OWNER } from './helpers.js';
+import { BIN, OWNER, freePort } from './helpers.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
-const PORT = 5900 + Math.floor(Math.random() * 90);
+const PORT = await freePort();
 const B = `http://127.0.0.1:${PORT}/api/v1`;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-mcp-'));
 let server, client;

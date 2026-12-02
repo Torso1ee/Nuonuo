@@ -5,9 +5,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BIN, OWNER } from './helpers.js';
+import { BIN, OWNER, freePort } from './helpers.js';
 
-const PORT = 5300 + Math.floor(Math.random() * 500);
+const PORT = await freePort();
 const B = `http://127.0.0.1:${PORT}/api/v1`;
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-test-'));
 let proc;

@@ -35,6 +35,8 @@ pub struct Settings {
     pub ai_model: String,
     /// 允许本机 AI 工具通过 nuonuo.exe --mcp 自动连接（无需手动配置令牌）
     pub mcp_auto_connect: bool,
+    /// 关闭窗口时：ask 每次询问 | tray 最小化到托盘 | exit 退出程序
+    pub close_action: String,
 }
 
 impl Default for Settings {
@@ -57,6 +59,7 @@ impl Default for Settings {
             ai_api_key: String::new(),
             ai_model: String::new(),
             mcp_auto_connect: true,
+            close_action: "ask".into(),
         }
     }
 }
@@ -79,6 +82,7 @@ pub const KEYS: &[&str] = &[
     "ai_api_key",
     "ai_model",
     "mcp_auto_connect",
+    "close_action",
 ];
 
 pub fn get(c: &Connection) -> R<Settings> {

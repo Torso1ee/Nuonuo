@@ -168,7 +168,7 @@ function ExamSettings({ s, save }) {
         </div>
         <p className="hint" style={{ margin: 0 }}>
           {isDesktop()
-            ? '到点后弹出系统通知。关闭窗口时应用会最小化到系统托盘，提醒照常工作；从托盘菜单选择"退出"才会完全关闭。'
+            ? '到点后弹出系统通知。应用需要在运行中（可以最小化到系统托盘）才能发送提醒。'
             : '提醒在本页面打开时生效（页面顶部横幅；允许通知后也会弹出系统通知）。'}
           {!isDesktop() && notifState === 'denied' && ' 浏览器已禁止通知，请在浏览器设置中开启。'}
         </p>
@@ -183,6 +183,22 @@ function ExamSettings({ s, save }) {
           )}
         </div>
       </div>
+      {isDesktop() && (
+        <div className="card card-pad stack">
+          <h2>窗口</h2>
+          <div className="field" style={{ maxWidth: 320 }}>
+            <label>关闭窗口时</label>
+            <select className="select" value={s.close_action} onChange={(e) => save({ close_action: e.target.value })}>
+              <option value="ask">每次询问</option>
+              <option value="tray">最小化到系统托盘（继续发送提醒、供 AI 工具连接）</option>
+              <option value="exit">退出程序</option>
+            </select>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            最小化后，点击任务栏右下角的托盘图标（可能在"^"中）可重新打开；右键托盘图标选择"退出"可完全关闭。退出后，AI 工具调用知识库时会自动在后台重新启动本应用。
+          </p>
+        </div>
+      )}
     </div>
   );
 }
