@@ -73,27 +73,22 @@ Markdown 编辑与实时预览；LaTeX 公式（行内 `$...$`、独立 `$$...$$
 
 ## 连接 AI 工具（MCP）
 
-MCP 服务器内置在程序中：`nuonuo.exe --mcp`。使用时知识记忆应用需要保持运行（可最小化到托盘）。
+打开 **设置 → 开放接口 → 连接 AI 工具**，在 Codex / Claude Code / Claude Desktop / Cursor 旁点击"连接"，然后重启该工具即可。无需复制令牌或地址：
 
-1. 打开 **设置 → 开放接口**，创建访问令牌（建议只勾选"读取"和"写入"）。
-2. 页面会显示已填好程序路径和令牌的配置，选择对应的工具复制即可。
+- 应用把配置写入对应工具的配置文件（修改前自动备份为 `.bak`），配置只有一行命令：`nuonuo.exe --mcp`。
+- `--mcp` 模式自动从应用数据目录读取当前端口和本机连接令牌（只有读取与写入权限，不能删除）。
+- 知识记忆没有运行时，AI 工具第一次调用会自动在托盘中启动它。
+- 可随时关闭"允许本机 AI 工具自动连接"，本机连接令牌随即撤销。
 
-**Codex**（`~/.codex/config.toml`）：
+其他支持 MCP 的工具，手动配置也只需要命令本身，例如 Codex（`~/.codex/config.toml`）：
 
 ```toml
 [mcp_servers.knowledge-base]
 command = 'C:\Users\<用户名>\AppData\Local\Nuonuo\nuonuo.exe'
 args = ["--mcp"]
-env = { KB_API_URL = "http://127.0.0.1:5170/api/v1", KB_API_TOKEN = "kb_..." }
 ```
 
-**Claude Code**：
-
-```bash
-claude mcp add knowledge-base -e KB_API_TOKEN=kb_... -- "C:\Users\<用户名>\AppData\Local\Nuonuo\nuonuo.exe" --mcp
-```
-
-**Claude Desktop / Cursor**：在设置页复制 JSON 配置。
+从其他电脑或脚本访问时，在"访问令牌"中创建令牌，并设置环境变量 `KB_API_URL` 与 `KB_API_TOKEN`。
 
 之后就可以在学习时对 AI 说：
 
@@ -110,7 +105,9 @@ src-tauri/                Rust 后端与桌面外壳
   src/main.rs             入口：默认启动桌面应用；--mcp 运行 MCP 服务器；--server 无界面模式
   src/lib.rs              Tauri 窗口、托盘、单实例、提醒、另存为对话框
   src/server.rs           HTTP 服务：REST API、认证与操作日志、内嵌界面
-  src/mcp.rs              MCP 服务器（stdio JSON-RPC）
+  src/mcp.rs              MCP 服务器（stdio JSON-RPC；自动读取本机连接、自动启动应用）
+  src/clients.rs          一键写入 Codex / Claude / Cursor 的 MCP 配置
+  src/paths.rs            数据目录与本机连接信息（runtime.json、mcp-token）
   src/fsrs.rs             FSRS-6 算法（移植自 ts-fsrs 5.4.2）
   src/scheduler.rs        重要程度、考试模式、复习记录、掌握度
   src/knowledge.rs        知识点、卡片、标签、链接、搜索、重复检测

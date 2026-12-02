@@ -125,6 +125,36 @@ pub fn list_audit(c: &Connection, limit: i64, actor: Option<&str>) -> R<Vec<Valu
     Ok(rows)
 }
 
+pub const LOCAL_TOKEN_NAME: &str = "本机 AI 工具（自动）";
+
+/// 准备本机自动连接令牌（读取 + 写入权限，不含删除）：
+/// 令牌文件存在且仍有效时沿用，否则生成新令牌。enabled=false 时撤销并删除令牌文件。
+pub fn ensure_local_token(c: &Connection, dir: &std::path::Path, enabled: bool) -> R<Option<String>> {
+    let existing = crate::paths::read_token(dir);
+    if !enabled {
+        if let Some(t) = existing {
+            c.execute("UPDATE api_tokens SET revoked = 1 WHERE token_hash = ?1", [hash(&t)])?;
+        }
+        crate::paths::remove_token(dir);
+        return Ok(None);
+    }
+    if let Some(t) = existing {
+        let valid: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM api_tokens WHERE token_hash = ?1 AND revoked = 0)", [hash(&t)], |r| r.get(0))?;
+        if valid {
+            return Ok(Some(t));
+        }
+    }
+    let token = format!("kb_{}", random_hex(24));
+    c.execute("INSERT INTO api_tokens(name, token_hash, prefix, scopes) VALUES(?1, ?2, ?3, 'read,write')", params![LOCAL_TOKEN_NAME, hash(&token), &token[..10]])?;
+    crate::paths::write_token(dir, &token).map_err(|e| ApiError::internal(format!("无法写入本机连接令牌：{e}")))?;
+    Ok(Some(token))
+}
+
+/// 撤销的令牌如果是本机自动令牌，返回 true
+pub fn is_local_token(c: &Connection, id: i64) -> R<bool> {
+    Ok(c.query_row("SELECT name = ?1 FROM api_tokens WHERE id = ?2", params![LOCAL_TOKEN_NAME, id], |r| r.get::<_, bool>(0)).optional()?.unwrap_or(false))
+}
+
 /// 常量时间比较，避免时序攻击
 pub fn ct_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());

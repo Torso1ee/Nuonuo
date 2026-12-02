@@ -259,32 +259,13 @@ function ApiSettings() {
   };
 
   const tokenValue = created?.token || '<你的访问令牌>';
-  const [client, setClient] = useState('codex');
   const d = info.data;
-  const mcpConfigs = d
-    ? {
-        codex: {
-          label: 'Codex',
-          hint: '加入 ~/.codex/config.toml（Windows：C:\\Users\\<用户名>\\.codex\\config.toml），然后重启 Codex，输入 /mcp 确认已连接。',
-          text: `[mcp_servers.knowledge-base]\ncommand = '${d.command}'\nargs = ["--mcp"]\nenv = { KB_API_URL = "${d.api_url}", KB_API_TOKEN = "${tokenValue}" }`,
-        },
-        json: {
-          label: 'Claude Desktop / Cursor',
-          hint: '加入 Claude Desktop 的 claude_desktop_config.json 或 Cursor 的 mcp.json，然后重启该工具。',
-          text: JSON.stringify({ mcpServers: { 'knowledge-base': { command: d.command, args: d.args, env: { KB_API_URL: d.api_url, KB_API_TOKEN: tokenValue } } } }, null, 2),
-        },
-        claude: {
-          label: 'Claude Code',
-          hint: '在终端中运行：',
-          text: `claude mcp add knowledge-base -e KB_API_URL=${d.api_url} -e KB_API_TOKEN=${tokenValue} -- "${d.command}" --mcp`,
-        },
-      }
-    : null;
-  const mcp = mcpConfigs?.[client];
   const copy = (t) => navigator.clipboard?.writeText(t).then(() => toast('已复制'), () => toast('复制失败，请手动选择复制'));
 
   return (
     <div className="stack">
+      {isDesktop() && <McpConnect onChanged={tokens.reload} copy={copy} />}
+
       <div className="card card-pad stack">
         <div className="row-between">
           <h2>访问令牌</h2>
@@ -293,7 +274,7 @@ function ApiSettings() {
           </button>
         </div>
         <p className="muted small" style={{ margin: 0 }}>
-          外部 AI 工具（Claude、Cursor、ChatGPT 插件、脚本等）通过访问令牌调用 REST API 或 MCP 服务器。每个令牌可单独授权、随时撤销，所有操作都会记入操作日志。
+          访问令牌用于脚本、REST API，或从其他电脑连接。本机的 AI 工具用上方的“连接”即可，无需令牌。每个令牌可单独授权、随时撤销，所有操作都会记入操作日志。
         </p>
         {created && (
           <div className="alert ok">
@@ -322,7 +303,7 @@ function ApiSettings() {
                 <tr key={t.id} style={t.revoked ? { opacity: 0.5 } : undefined}>
                   <td>
                     {t.name}
-                    <div className="small faint">{t.prefix}…</div>
+                    <div className="small faint">{t.name === '本机 AI 工具（自动）' ? '供本机 AI 工具自动连接使用；撤销即关闭自动连接' : `${t.prefix}…`}</div>
                   </td>
                   <td>{t.scopes.map((x) => ({ read: '读取', write: '写入', delete: '删除' })[x]).join('、')}</td>
                   <td>{fmtDate(t.created_at, true)}</td>
@@ -342,34 +323,6 @@ function ApiSettings() {
         </div>
       </div>
 
-      <div className="card card-pad stack">
-        <h2>MCP 服务器</h2>
-        <p className="muted small" style={{ margin: 0 }}>
-          MCP 服务器内置在本应用中（{d ? <code>{d.command} --mcp</code> : '…'}），无需安装 Node.js。配置好后就可以直接对 AI 说："把超几何分布的定义、期望和方差整理成知识点，保存到 数学/概率论/概率分布"。使用时本应用需要保持运行（可最小化到托盘）。
-        </p>
-        {!created && <div className="alert info small">先在上方创建令牌，配置中会自动填入令牌。</div>}
-        {mcpConfigs && (
-          <>
-            <div className="row" role="tablist">
-              {Object.entries(mcpConfigs).map(([k, v]) => (
-                <button key={k} className={`btn sm ${client === k ? 'primary' : ''}`} onClick={() => setClient(k)} role="tab" aria-selected={client === k}>
-                  {v.label}
-                </button>
-              ))}
-            </div>
-            <span className="small muted">{mcp.hint}</span>
-            <div className="code-block">{mcp.text}</div>
-            <div>
-              <button className="btn sm" onClick={() => copy(mcp.text)}>
-                复制
-              </button>
-            </div>
-          </>
-        )}
-        <p className="small muted" style={{ margin: 0 }}>
-          提供的工具：查看/创建/修改目录、搜索与查看知识点、保存知识点（单个/批量，自动检测重复）、更新知识点、添加卡片、查询掌握度、获取今日复习任务、提交复习结果、删除知识点（需删除权限）。
-        </p>
-      </div>
 
       <div className="card card-pad stack">
         <h2>REST API</h2>
@@ -414,6 +367,137 @@ function ApiSettings() {
             </div>
           </div>
         </Modal>
+      )}
+    </div>
+  );
+}
+
+const CLIENT_HINTS = {
+  codex: '重启 Codex 后生效，可输入 /mcp 查看',
+  claude_code: '新开的 Claude Code 会话中生效，可输入 /mcp 查看',
+  claude_desktop: '完全退出并重新打开 Claude Desktop 后生效',
+  cursor: '重启 Cursor 后生效',
+};
+
+/** 一键连接 AI 工具：写入各工具的 MCP 配置，无需复制令牌 */
+function McpConnect({ onChanged, copy }) {
+  const toast = useToast();
+  const st = useLoad(() => api.get('/mcp/clients'), []);
+  const [busy, setBusy] = useState(null);
+  const [manual, setManual] = useState(false);
+  const d = st.data;
+
+  const act = async (id, action) => {
+    setBusy(id);
+    try {
+      await api.post(`/mcp/clients/${id}/${action}`);
+      const name = d.clients.find((c) => c.id === id)?.name;
+      toast(action === 'connect' ? `已连接 ${name}，${CLIENT_HINTS[id]}` : `已断开 ${name}`);
+      await st.reload();
+      onChanged();
+    } catch (e) {
+      toast(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const toggleAuto = async (on) => {
+    try {
+      await api.patch('/settings', { mcp_auto_connect: on });
+      toast(on ? '已允许本机 AI 工具自动连接' : '已关闭自动连接，本机连接令牌已撤销');
+      st.reload();
+      onChanged();
+    } catch (e) {
+      toast(e);
+    }
+  };
+
+  const toml = d ? `[mcp_servers.knowledge-base]\ncommand = '${d.command}'\nargs = ["--mcp"]` : '';
+  const json = d ? JSON.stringify({ mcpServers: { 'knowledge-base': { command: d.command, args: ['--mcp'] } } }, null, 2) : '';
+
+  return (
+    <div className="card card-pad stack">
+      <div className="row-between">
+        <h2>连接 AI 工具</h2>
+        {d && (
+          <label className="check small">
+            <input type="checkbox" checked={d.auto_connect} onChange={(e) => toggleAuto(e.target.checked)} />
+            允许本机 AI 工具自动连接
+          </label>
+        )}
+      </div>
+      <p className="muted small" style={{ margin: 0 }}>
+        点击"连接"即可让 AI 工具读写你的知识库，无需复制令牌或地址。之后在学习时直接说："把超几何分布的定义、期望和方差整理成知识点，保存到 数学/概率论/概率分布"。知识记忆未运行时，AI 工具会自动在后台启动它。
+      </p>
+      <ErrorBox error={st.error} />
+      {d && !d.auto_connect && <div className="alert warn small">自动连接已关闭：本机 AI 工具需要在配置中手动提供访问令牌（KB_API_TOKEN）。点击任意"连接"会重新开启。</div>}
+      {!d && !st.error && <div className="muted small">正在检测已安装的 AI 工具…</div>}
+      {d && (
+        <div className="table-wrap">
+          <table className="table">
+            <tbody>
+              {d.clients.map((c) => (
+                <tr key={c.id}>
+                  <td style={{ width: '32%' }}>
+                    <b>{c.name}</b>
+                    {c.config_path && <div className="small faint" style={{ wordBreak: 'break-all' }}>{c.config_path}</div>}
+                  </td>
+                  <td className="small">
+                    {c.configured && c.current ? (
+                      <span className="pill lv-牢固">已连接</span>
+                    ) : c.configured ? (
+                      <span className="pill lv-一般" title="配置指向的不是当前程序（例如应用安装位置已变化）">需要更新</span>
+                    ) : c.installed ? (
+                      <span className="pill lv-未学习">未连接</span>
+                    ) : (
+                      <span className="faint">未检测到{c.id === 'claude_code' ? ' claude 命令' : ''}</span>
+                    )}
+                  </td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {c.configured && (
+                      <button className="btn sm ghost" disabled={busy === c.id} onClick={() => act(c.id, 'disconnect')}>
+                        断开
+                      </button>
+                    )}
+                    <button
+                      className={`btn sm ${c.configured && c.current ? '' : 'primary'}`}
+                      disabled={busy === c.id || (c.id === 'claude_code' && !c.installed)}
+                      onClick={() => act(c.id, 'connect')}
+                    >
+                      {busy === c.id ? '处理中…' : c.configured && c.current ? '重新连接' : c.configured ? '更新' : '连接'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="row small">
+        <span className="faint">修改配置文件前会自动备份为 .bak。本机连接令牌只有读取和写入权限，不能删除内容。</span>
+        <span className="spacer" />
+        <button className="btn sm ghost" onClick={() => setManual((v) => !v)}>
+          {manual ? '收起手动配置' : '其他工具 / 手动配置'}
+        </button>
+      </div>
+      {manual && d && (
+        <div className="stack">
+          <span className="small muted">任何支持 MCP（stdio）的工具都可以使用下面的命令，无需额外参数：</span>
+          <div className="code-block">"{d.command}" --mcp</div>
+          <span className="small muted">TOML 格式（Codex 等）：</span>
+          <div className="code-block">{toml}</div>
+          <span className="small muted">JSON 格式（Claude Desktop、Cursor、Windsurf、Cline 等）：</span>
+          <div className="code-block">{json}</div>
+          <div className="row">
+            <button className="btn sm" onClick={() => copy(toml)}>
+              复制 TOML
+            </button>
+            <button className="btn sm" onClick={() => copy(json)}>
+              复制 JSON
+            </button>
+          </div>
+          <span className="small faint">在其他电脑或通过网络连接时，需在配置中加入环境变量 KB_API_URL 与 KB_API_TOKEN（在下方创建令牌）。</span>
+        </div>
       )}
     </div>
   );

@@ -4,7 +4,7 @@
 use crate::auth::{self, Actor};
 use crate::review::Scope;
 use crate::util::*;
-use crate::{ai, backup, db, directories, knowledge, review, scheduler, seed, settings, stats, templates};
+use crate::{ai, backup, clients, db, directories, knowledge, review, scheduler, seed, settings, stats, templates};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -214,6 +214,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/settings", get(settings_get).patch(settings_update))
         .route("/tokens", get(tokens_list).post(tokens_create))
         .route("/tokens/info", get(tokens_info))
+        .route("/mcp/clients", get(mcp_clients))
+        .route("/mcp/clients/{id}/connect", post(mcp_connect))
+        .route("/mcp/clients/{id}/disconnect", post(mcp_disconnect))
         .route("/tokens/{id}", delete(tokens_revoke))
         .route("/audit", get(audit_list))
         .route("/export/json", get(export_json))
@@ -612,7 +615,7 @@ async fn settings_update(State(st): St, Extension(a): Extension<Actor>, b: Bytes
     opt_int_range(&v, "daily_minutes", 1, 1440)?;
     opt_int_range(&v, "day_start_hour", 0, 23)?;
     opt_int_range(&v, "maximum_interval", 1, 36500)?;
-    for k in ["reminder_enabled", "enable_fuzz", "importance_weight"] {
+    for k in ["reminder_enabled", "enable_fuzz", "importance_weight", "mcp_auto_connect"] {
         opt_bool(&v, k)?;
     }
     if let Some(d) = opt_string(&v, "exam_date", 10)? {
@@ -638,7 +641,12 @@ async fn settings_update(State(st): St, Extension(a): Extension<Actor>, b: Bytes
             return Err(invalid("exam_scope", "必须是对象"));
         }
     }
-    Ok(Json(settings::update(&st.conn(), m)?))
+    let c = st.conn();
+    let out = settings::update(&c, m)?;
+    if let Some(on) = v["mcp_auto_connect"].as_bool() {
+        auth::ensure_local_token(&c, &st.data_dir, on)?;
+    }
+    Ok(Json(out))
 }
 
 async fn tokens_list(State(st): St, Extension(a): Extension<Actor>) -> Res {
@@ -656,7 +664,14 @@ async fn tokens_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) 
 
 async fn tokens_revoke(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
     a.owner_only()?;
-    Ok(Json(auth::revoke_token(&st.conn(), parse_id(&id)?)?))
+    let id = parse_id(&id)?;
+    let c = st.conn();
+    // 撤销本机自动令牌即关闭"允许本机 AI 工具自动连接"
+    if auth::is_local_token(&c, id)? {
+        settings::update(&c, &serde_json::from_value(json!({ "mcp_auto_connect": false })).unwrap())?;
+        crate::paths::remove_token(&st.data_dir);
+    }
+    Ok(Json(auth::revoke_token(&c, id)?))
 }
 
 /// MCP 配置所需信息：本程序路径 + --mcp 参数
@@ -785,4 +800,39 @@ async fn upload(State(st): St, Extension(a): Extension<Actor>, mut mp: Multipart
         return Ok((StatusCode::CREATED, Json(json!({ "url": format!("/uploads/{name}") }))));
     }
     Err(ApiError::bad("请上传图片文件（png/jpg/gif/webp/svg）"))
+}
+
+// ---------------------------------------------------------------- 一键连接 AI 工具
+
+async fn mcp_clients(State(st): St, Extension(a): Extension<Actor>) -> Res {
+    a.owner_only()?;
+    let list = tokio::task::spawn_blocking(clients::status).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let auto = settings::get(&st.conn())?.mcp_auto_connect;
+    Ok(Json(json!({
+        "auto_connect": auto,
+        "token_ready": crate::paths::read_token(&st.data_dir).is_some(),
+        "command": clients::exe(),
+        "args": ["--mcp"],
+        "clients": list,
+    })))
+}
+
+async fn mcp_connect(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.owner_only()?;
+    {
+        // 连接时确保本机自动连接已开启
+        let c = st.conn();
+        if !settings::get(&c)?.mcp_auto_connect {
+            settings::update(&c, &serde_json::from_value(json!({ "mcp_auto_connect": true })).unwrap())?;
+        }
+        auth::ensure_local_token(&c, &st.data_dir, true)?;
+    }
+    let r = tokio::task::spawn_blocking(move || clients::connect(&id)).await.map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(r))
+}
+
+async fn mcp_disconnect(State(_st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.owner_only()?;
+    let r = tokio::task::spawn_blocking(move || clients::disconnect(&id)).await.map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(r))
 }

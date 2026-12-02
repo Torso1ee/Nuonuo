@@ -80,3 +80,21 @@ test('无删除权限时删除被拒绝', async () => {
   assert.ok(r.isError);
   assert.match(text(r), /权限不足/);
 });
+
+test('零配置连接：不提供令牌和地址，自动读取本机连接信息', async () => {
+  // 开启"允许本机 AI 工具自动连接"会在数据目录生成本机令牌
+  const r = await fetch(`${B}/settings`, { method: 'PATCH', headers: { 'x-kb-owner': OWNER, 'content-type': 'application/json' }, body: JSON.stringify({ mcp_auto_connect: true }) });
+  assert.equal(r.status, 200);
+  assert.ok(fs.existsSync(path.join(dataDir, 'mcp-token')));
+  const env = { ...process.env, KB_DATA_DIR: dataDir, KB_PORT: String(PORT) };
+  delete env.KB_API_TOKEN;
+  delete env.KB_API_URL;
+  const c2 = new Client({ name: 'zero-config', version: '1.0.0' });
+  await c2.connect(new StdioClientTransport({ command: BIN, args: ['--mcp'], env }));
+  const dirs = text(await c2.callTool({ name: 'list_directories', arguments: {} }));
+  assert.match(dirs, /概率分布/);
+  await c2.close();
+  // 关闭后令牌被撤销、文件被删除
+  await fetch(`${B}/settings`, { method: 'PATCH', headers: { 'x-kb-owner': OWNER, 'content-type': 'application/json' }, body: JSON.stringify({ mcp_auto_connect: false }) });
+  assert.ok(!fs.existsSync(path.join(dataDir, 'mcp-token')));
+});

@@ -33,6 +33,8 @@ pub struct Settings {
     pub ai_base_url: String,
     pub ai_api_key: String,
     pub ai_model: String,
+    /// 允许本机 AI 工具通过 nuonuo.exe --mcp 自动连接（无需手动配置令牌）
+    pub mcp_auto_connect: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +56,7 @@ impl Default for Settings {
             ai_base_url: String::new(),
             ai_api_key: String::new(),
             ai_model: String::new(),
+            mcp_auto_connect: true,
         }
     }
 }
@@ -75,6 +78,7 @@ pub const KEYS: &[&str] = &[
     "ai_base_url",
     "ai_api_key",
     "ai_model",
+    "mcp_auto_connect",
 ];
 
 pub fn get(c: &Connection) -> R<Settings> {

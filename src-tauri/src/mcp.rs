@@ -1,20 +1,37 @@
 //! MCP 服务器（stdio，JSON-RPC 2.0，每行一条消息）。
-//! 用法：nuonuo.exe --mcp，环境变量 KB_API_TOKEN（必填）、KB_API_URL（默认 http://127.0.0.1:5170/api/v1）。
+//! 用法：nuonuo.exe --mcp。通常无需任何配置：令牌与端口自动从知识记忆应用的数据目录读取，
+//! 应用未运行时会自动在托盘中启动。也可用环境变量 KB_API_TOKEN、KB_API_URL 手动指定。
 //! 所有操作都经过 REST API 的令牌认证、权限检查、输入校验和操作日志。
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
+use std::sync::Mutex;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
 struct Api {
     base: String,
-    token: String,
+    token: Mutex<String>,
+    /// 令牌来自环境变量时不自动刷新
+    token_from_env: bool,
     http: reqwest::blocking::Client,
 }
 
+enum Sent {
+    Ok(reqwest::blocking::Response),
+    Unreachable(String),
+}
+
 impl Api {
-    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+    fn reload_token(&self) {
+        if !self.token_from_env {
+            if let Some(t) = crate::paths::read_token(&crate::paths::data_dir()) {
+                *self.token.lock().unwrap() = t;
+            }
+        }
+    }
+
+    fn send(&self, method: &str, path: &str, body: Option<&Value>) -> Sent {
         let url = format!("{}{}", self.base, path);
         let mut req = match method {
             "GET" => self.http.get(&url),
@@ -23,11 +40,42 @@ impl Api {
             "DELETE" => self.http.delete(&url),
             _ => unreachable!(),
         }
-        .bearer_auth(&self.token);
+        .bearer_auth(self.token.lock().unwrap().clone());
         if let Some(b) = body {
             req = req.json(b);
         }
-        let res = req.send().map_err(|e| format!("无法连接知识库服务（{}）：{e}。请确认知识记忆应用正在运行。", self.base))?;
+        match req.send() {
+            Ok(r) => Sent::Ok(r),
+            Err(e) if e.is_connect() || e.is_timeout() => Sent::Unreachable(e.to_string()),
+            Err(e) => Sent::Unreachable(e.to_string()),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let mut res = match self.send(method, path, body) {
+            Sent::Ok(r) => r,
+            // 应用未运行：自动在托盘中启动，读取新准备的令牌后重试一次
+            Sent::Unreachable(e) => {
+                if !self.launch_app() {
+                    return Err(format!("无法连接知识库服务（{}）：{e}。请打开知识记忆应用后重试。", self.base));
+                }
+                self.reload_token();
+                match self.send(method, path, body) {
+                    Sent::Ok(r) => r,
+                    Sent::Unreachable(e) => return Err(format!("无法连接知识库服务（{}）：{e}", self.base)),
+                }
+            }
+        };
+        if res.status() == reqwest::StatusCode::UNAUTHORIZED && !self.token_from_env {
+            // 令牌可能已在应用中重新生成
+            self.reload_token();
+            if let Sent::Ok(r) = self.send(method, path, body) {
+                res = r;
+            }
+        }
+        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err("知识记忆拒绝了连接：访问令牌无效或已撤销。请在知识记忆应用\"设置 → 开放接口\"中开启\"允许本机 AI 工具自动连接\"，或配置有效的 KB_API_TOKEN。".into());
+        }
         let status = res.status();
         let data: Value = res.json().unwrap_or(Value::Null);
         if !status.is_success() {
@@ -39,6 +87,37 @@ impl Api {
             return Err(msg);
         }
         Ok(data)
+    }
+
+    /// 在后台（托盘）启动知识记忆应用，等待服务就绪（最多 20 秒）
+    fn launch_app(&self) -> bool {
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--minimized").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let spawned = {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                // 脱离 AI 工具的作业对象，避免工具退出时应用被一起关闭
+                const DETACHED_PROCESS: u32 = 0x0000_0008;
+                const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+                cmd.creation_flags(DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| cmd.creation_flags(DETACHED_PROCESS).spawn())
+            }
+            #[cfg(not(windows))]
+            {
+                cmd.spawn()
+            }
+        };
+        if spawned.is_err() {
+            return false;
+        }
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            if self.http.get(format!("{}/meta", self.base)).send().is_ok() {
+                return true;
+            }
+        }
+        false
     }
 
     fn resolve_dir(&self, path: &str) -> Result<i64, String> {
@@ -304,14 +383,28 @@ fn handle(api: &Api, msg: &Value) -> Option<Value> {
 }
 
 pub fn run() -> i32 {
-    let token = std::env::var("KB_API_TOKEN").unwrap_or_default();
+    // 令牌与地址：环境变量优先；否则自动读取知识记忆应用准备的本机连接信息
+    let dir = crate::paths::data_dir();
+    let env_token = std::env::var("KB_API_TOKEN").ok().filter(|t| !t.is_empty());
+    let token_from_env = env_token.is_some();
+    let token = env_token.or_else(|| crate::paths::read_token(&dir)).unwrap_or_default();
+    let base = std::env::var("KB_API_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}/api/v1", std::env::var("KB_PORT").ok().and_then(|p| p.parse().ok()).or_else(|| crate::paths::read_runtime_port(&dir)).unwrap_or(5170)))
+        .trim_end_matches('/')
+        .to_string();
     if token.is_empty() {
-        eprintln!("缺少环境变量 KB_API_TOKEN：请在知识记忆应用\"设置 → 开放接口\"中创建访问令牌。");
-        return 1;
+        eprintln!("没有找到访问令牌：请先打开一次知识记忆应用（会自动准备本机连接），或设置环境变量 KB_API_TOKEN。");
     }
-    let base = std::env::var("KB_API_URL").unwrap_or_else(|_| "http://127.0.0.1:5170/api/v1".into()).trim_end_matches('/').to_string();
-    let http = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(120)).build().expect("HTTP 客户端初始化失败");
-    let api = Api { base, token, http };
+    // 访问本机服务时不走系统代理（代理会把"应用未运行"变成 502，导致无法自动启动）
+    let local = ["://127.0.0.1", "://localhost", "://[::1]"].iter().any(|h| base.contains(h));
+    let mut builder = reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(120));
+    if local {
+        builder = builder.no_proxy();
+    }
+    let http = builder.build().expect("HTTP 客户端初始化失败");
+    let api = Api { base, token: Mutex::new(token), token_from_env, http };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {

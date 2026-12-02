@@ -4,12 +4,14 @@
 pub mod ai;
 pub mod auth;
 pub mod backup;
+pub mod clients;
 pub mod db;
 pub mod directories;
 pub mod fsrs;
 pub mod knowledge;
 pub mod math;
 pub mod mcp;
+pub mod paths;
 pub mod review;
 pub mod scheduler;
 pub mod seed;
@@ -134,16 +136,19 @@ fn start_reminders(app: AppHandle, state: Arc<AppState>) {
 
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // AI 工具自动启动（--minimized）时不打扰用户
+            if !args.iter().any(|a| a == "--minimized") {
+                show_main(app)
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let handle = app.handle().clone();
-            let data_dir = match std::env::var("KB_DATA_DIR") {
-                Ok(d) => PathBuf::from(d),
-                Err(_) => app.path().app_data_dir()?.join("data"),
-            };
+            let data_dir = paths::data_dir();
+            let minimized = std::env::args().any(|a| a == "--minimized");
             let port = port();
             let listener = match bind(port) {
                 Ok(l) => l,
@@ -159,13 +164,22 @@ pub fn run() {
             };
             let owner = util::random_hex(32);
             let desktop: Arc<dyn Desktop> = Arc::new(TauriDesktop(handle.clone()));
-            let state = match server::build_state(data_dir, Some(owner.clone()), Some(desktop), port) {
+            let state = match server::build_state(data_dir.clone(), Some(owner.clone()), Some(desktop), port) {
                 Ok(s) => s,
                 Err(e) => {
                     handle.dialog().message(e).title("知识记忆").kind(MessageDialogKind::Error).blocking_show();
                     std::process::exit(1);
                 }
             };
+            // 本机连接信息：MCP（nuonuo.exe --mcp）据此自动找到端口与令牌
+            paths::write_runtime(&data_dir, port);
+            {
+                let c = state.conn();
+                let auto = settings::get(&c).map(|s| s.mcp_auto_connect).unwrap_or(true);
+                if let Err(e) = auth::ensure_local_token(&c, &data_dir, auto) {
+                    eprintln!("{}", e.message);
+                }
+            }
             let srv_state = state.clone();
             tauri::async_runtime::spawn(async move {
                 match tokio::net::TcpListener::from_std(listener) {
@@ -186,6 +200,7 @@ pub fn run() {
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(900.0, 600.0)
                 .center()
+                .visible(!minimized)
                 .initialization_script(init)
                 .on_navigation(move |u| {
                     if is_local(u, port) {
