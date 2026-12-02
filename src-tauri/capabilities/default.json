@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口加载内置 HTTP 服务的页面，不使用 IPC；只保留核心默认权限",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

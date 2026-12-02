@@ -237,8 +237,8 @@ export default function Review() {
                   <button className="btn sm ghost" onClick={() => setShowKp((v) => !v)}>
                     {showKp ? '收起完整知识点' : '展开完整知识点'}
                   </button>
-                  <Link className="btn sm ghost" to={`/kb/${card.kp.id}`} target="_blank">
-                    在知识库中打开
+                  <Link className="btn sm ghost" to={`/kb/${card.kp.id}/edit`}>
+                    编辑此知识点
                   </Link>
                 </div>
                 {showKp && (

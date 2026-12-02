@@ -1,0 +1,246 @@
+//! 知识记忆 · 智能知识记忆与复习系统
+//! 桌面端（Tauri）+ 内置 HTTP 服务（REST API / MCP 共用）
+
+pub mod ai;
+pub mod auth;
+pub mod backup;
+pub mod db;
+pub mod directories;
+pub mod fsrs;
+pub mod knowledge;
+pub mod math;
+pub mod mcp;
+pub mod review;
+pub mod scheduler;
+pub mod seed;
+pub mod server;
+pub mod settings;
+pub mod stats;
+pub mod templates;
+pub mod util;
+
+use server::{AppState, Desktop};
+use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+
+const DEFAULT_PORT: u16 = 5170;
+
+fn port() -> u16 {
+    std::env::var("KB_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT)
+}
+
+fn bind(port: u16) -> std::io::Result<TcpListener> {
+    let host = std::env::var("KB_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    let addr: SocketAddr = format!("{host}:{port}").parse().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{e}")))?;
+    let l = TcpListener::bind(addr)?;
+    l.set_nonblocking(true)?;
+    Ok(l)
+}
+
+/// 无界面模式：只运行 HTTP 服务（测试与自动化使用）
+pub fn run_headless() {
+    let data_dir = std::env::var("KB_DATA_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("data"));
+    let owner = std::env::var("KB_OWNER_TOKEN").ok().filter(|t| t.len() >= 16);
+    let port = port();
+    let state = match server::build_state(data_dir, owner, None, port) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    let rt = tokio::runtime::Runtime::new().expect("无法启动异步运行时");
+    rt.block_on(async move {
+        let listener = match bind(port).and_then(tokio::net::TcpListener::from_std) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("无法监听端口 {port}：{e}");
+                std::process::exit(1);
+            }
+        };
+        println!("知识记忆服务已启动：http://127.0.0.1:{port}/api/v1");
+        server::serve(state, listener).await;
+    });
+}
+
+// ---------------------------------------------------------------- 桌面端
+
+struct TauriDesktop(AppHandle);
+
+impl Desktop for TauriDesktop {
+    fn save_file(&self, default_name: &str, bytes: Vec<u8>) -> Result<Option<String>, String> {
+        let ext = default_name.rsplit('.').next().unwrap_or("").to_string();
+        let mut dlg = self.0.dialog().file().set_title("导出").set_file_name(default_name);
+        if !ext.is_empty() {
+            dlg = dlg.add_filter(ext.to_uppercase(), &[ext.as_str()]);
+        }
+        let Some(path) = dlg.blocking_save_file() else { return Ok(None) };
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        std::fs::write(&path, bytes).map_err(|e| format!("写入文件失败：{e}"))?;
+        Ok(Some(path.to_string_lossy().to_string()))
+    }
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn is_local(url: &tauri::Url, port: u16) -> bool {
+    let host_ok = matches!(url.host_str(), Some("127.0.0.1") | Some("localhost"));
+    let port_ok = url.port().map(|p| p == port || (tauri::is_dev() && p == 5173)).unwrap_or(false);
+    (url.scheme() == "http" && host_ok && port_ok) || url.scheme() == "about" || url.scheme() == "blob" || url.scheme() == "data"
+}
+
+/// 每分钟检查一次：到达提醒时间且还有待复习卡片时，发送一次系统通知
+fn start_reminders(app: AppHandle, state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let msg = (|| -> util::R<Option<String>> {
+                let c = state.conn();
+                let st = settings::get(&c)?;
+                if !st.reminder_enabled {
+                    return Ok(None);
+                }
+                let now = chrono::Local::now();
+                let today = now.format("%Y-%m-%d").to_string();
+                let Ok(at) = chrono::NaiveTime::parse_from_str(&st.reminder_time, "%H:%M") else { return Ok(None) };
+                if now.time() < at || settings::get_raw(&c, "last_reminder")?.as_deref() == Some(&format!("\"{today}\"")) {
+                    return Ok(None);
+                }
+                settings::set_raw(&c, "last_reminder", &format!("\"{today}\""))?;
+                let plan = review::daily_plan(&c, &review::Scope { directory_id: None, tag: None, kp_id: None }, false, util::now())?;
+                let n = plan["counts"]["remaining"].as_i64().unwrap_or(0);
+                Ok((n > 0).then(|| format!("今天还有 {n} 张卡片待复习，预计 {} 分钟。", plan["estimated_minutes"])))
+            })();
+            if let Ok(Some(body)) = msg {
+                let _ = app.notification().builder().title("该复习了").body(body).show();
+            }
+        }
+    });
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data_dir = match std::env::var("KB_DATA_DIR") {
+                Ok(d) => PathBuf::from(d),
+                Err(_) => app.path().app_data_dir()?.join("data"),
+            };
+            let port = port();
+            let listener = match bind(port) {
+                Ok(l) => l,
+                Err(e) => {
+                    handle
+                        .dialog()
+                        .message(format!("无法启动知识记忆：端口 {port} 已被占用（{e}）。\n\n请关闭占用该端口的程序（例如旧版 Node.js 服务）后重试，或设置环境变量 KB_PORT 使用其他端口。"))
+                        .title("知识记忆")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
+                    std::process::exit(1);
+                }
+            };
+            let owner = util::random_hex(32);
+            let desktop: Arc<dyn Desktop> = Arc::new(TauriDesktop(handle.clone()));
+            let state = match server::build_state(data_dir, Some(owner.clone()), Some(desktop), port) {
+                Ok(s) => s,
+                Err(e) => {
+                    handle.dialog().message(e).title("知识记忆").kind(MessageDialogKind::Error).blocking_show();
+                    std::process::exit(1);
+                }
+            };
+            let srv_state = state.clone();
+            tauri::async_runtime::spawn(async move {
+                match tokio::net::TcpListener::from_std(listener) {
+                    Ok(l) => server::serve(srv_state, l).await,
+                    Err(e) => eprintln!("HTTP 服务启动失败：{e}"),
+                }
+            });
+
+            // 主窗口：开发时加载 Vite（热更新），发布时加载内置服务
+            let url = if tauri::is_dev() { "http://127.0.0.1:5173/".to_string() } else { format!("http://127.0.0.1:{port}/") };
+            let init = format!(
+                "if (['127.0.0.1','localhost'].includes(location.hostname)) {{ window.__KB_OWNER__ = {owner:?}; window.__KB_DESKTOP__ = true; }}"
+            );
+            let nav_handle = handle.clone();
+            let new_win_handle = handle.clone();
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url.parse().unwrap()))
+                .title("知识记忆")
+                .inner_size(1280.0, 840.0)
+                .min_inner_size(900.0, 600.0)
+                .center()
+                .initialization_script(init)
+                .on_navigation(move |u| {
+                    if is_local(u, port) {
+                        return true;
+                    }
+                    let _ = nav_handle.opener().open_url(u.as_str(), None::<&str>);
+                    false
+                })
+                .on_new_window(move |u, _| {
+                    if !is_local(&u, port) {
+                        let _ = new_win_handle.opener().open_url(u.as_str(), None::<&str>);
+                    }
+                    NewWindowResponse::Deny
+                })
+                .build()?;
+
+            // 关闭窗口时最小化到托盘，保证复习提醒继续工作
+            let w2 = window.clone();
+            window.on_window_event(move |e| {
+                if let WindowEvent::CloseRequested { api, .. } = e {
+                    api.prevent_close();
+                    let _ = w2.hide();
+                }
+            });
+
+            let open = MenuItem::with_id(app, "open", "打开知识记忆", true, None::<&str>)?;
+            let review = MenuItem::with_id(app, "review", "开始复习", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &review, &quit])?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().cloned().unwrap())
+                .tooltip("知识记忆")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id().as_ref() {
+                    "open" => show_main(app),
+                    "review" => {
+                        show_main(app);
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.eval("location.href = '/review'");
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            start_reminders(handle, state);
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("知识记忆启动失败");
+}

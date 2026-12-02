@@ -1,6 +1,6 @@
 # REST API 参考
 
-基础地址：`http://127.0.0.1:5170/api/v1`
+基础地址：`http://127.0.0.1:5170/api/v1`（知识记忆应用运行时可用）
 
 ## 认证与权限
 
@@ -10,7 +10,7 @@
 Authorization: Bearer kb_xxxxxxxx
 ```
 
-令牌在网页 **设置 → 开放接口** 中创建，权限分为：
+令牌在应用的 **设置 → 开放接口** 中创建，权限分为：
 
 | 权限 | 允许的操作 |
 |---|---|
@@ -18,7 +18,7 @@ Authorization: Bearer kb_xxxxxxxx
 | `write` | 创建/修改目录和知识点，添加卡片，提交复习结果，导入（合并） |
 | `delete` | 删除目录、知识点、卡片 |
 
-修改设置、管理令牌、查看操作日志、完整恢复（覆盖）只能在本机网页界面进行。所有写操作、令牌的所有访问以及被拒绝的越权尝试都会记入操作日志。
+修改设置、管理令牌、查看操作日志、完整恢复（覆盖）只能在应用界面中进行。所有写操作、令牌的所有访问以及被拒绝的越权尝试都会记入操作日志。
 
 错误响应格式：
 
@@ -135,7 +135,7 @@ Authorization: Bearer kb_xxxxxxxx
 | GET | `/export/json?reviews=false` | 完整备份；`reviews=false` 只导出知识内容 |
 | GET | `/export/markdown` | Markdown（每个知识点带 frontmatter） |
 | GET | `/export/reviews.csv` | 复习记录 |
-| POST | `/import/json` | `{ "data": 备份内容, "replace": false }`（合并导入；`replace: true` 仅限本机网页） |
+| POST | `/import/json` | `{ "data": 备份内容, "replace": false }`（合并导入；`replace: true` 仅限应用界面） |
 | POST | `/import/markdown` | `{ "files": [{ "name": "a.md", "content": "..." }], "default_directory": "数学" }` |
 | POST | `/uploads` | `multipart/form-data`，字段 `file`（图片）→ `{ url }` |
 

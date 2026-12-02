@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BIN, OWNER } from './helpers.js';
 
 const PORT = 5300 + Math.floor(Math.random() * 500);
 const B = `http://127.0.0.1:${PORT}/api/v1`;
@@ -12,12 +13,12 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-test-'));
 let proc;
 
 const owner = (p, opts = {}) =>
-  fetch(B + p, { ...opts, headers: { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', ...(opts.headers || {}) } }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+  fetch(B + p, { ...opts, headers: { 'x-kb-owner': OWNER, 'content-type': 'application/json', ...(opts.headers || {}) } }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
 const withToken = (tok, p, opts = {}) =>
   fetch(B + p, { ...opts, headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' } }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
 
 before(async () => {
-  proc = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, KB_DATA_DIR: dataDir, KB_PORT: String(PORT) }, stdio: 'pipe' });
+  proc = spawn(BIN, ['--server'], { env: { ...process.env, KB_DATA_DIR: dataDir, KB_PORT: String(PORT), KB_OWNER_TOKEN: OWNER }, stdio: 'pipe' });
   for (let i = 0; i < 50; i++) {
     try {
       await fetch(`${B}/meta`);
@@ -101,7 +102,7 @@ test('导出与恢复', async () => {
   assert.ok(exp.review_logs.length >= 1);
   const r = await owner('/import/json', { method: 'POST', body: JSON.stringify({ data: exp, replace: true }) });
   assert.equal(r.body.knowledge_points, n);
-  const md = await fetch(`${B}/export/markdown`, { headers: { 'sec-fetch-site': 'same-origin' } }).then((x) => x.text());
+  const md = await fetch(`${B}/export/markdown`, { headers: { 'x-kb-owner': OWNER } }).then((x) => x.text());
   assert.match(md, /title: 超几何分布/);
   const imp = await owner('/import/markdown', { method: 'POST', body: JSON.stringify({ files: [{ name: 'a.md', content: md }] }) });
   assert.equal(imp.body.created, n);

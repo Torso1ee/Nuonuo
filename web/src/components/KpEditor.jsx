@@ -241,7 +241,7 @@ export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null
               发现相似的知识点，请确认不是重复内容：
               {similar.map((s) => (
                 <div key={s.id}>
-                  · <Link to={`/kb/${s.id}`} target="_blank">{s.title}</Link> <span className="faint">（{s.directory_path || '未归类'}，相似度 {Math.round(s.score * 100)}%）</span>
+                  · <Link to={`/kb/${s.id}`}>{s.title}</Link> <span className="faint">（{s.directory_path || '未归类'}，相似度 {Math.round(s.score * 100)}%）</span>
                 </div>
               ))}
             </div>

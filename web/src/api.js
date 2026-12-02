@@ -9,11 +9,17 @@ export class ApiError extends Error {
   }
 }
 
+/** 桌面应用中运行（窗口启动时注入） */
+export const isDesktop = () => !!window.__KB_DESKTOP__;
+
 async function request(method, path, body, { raw = false } = {}) {
   const isForm = body instanceof FormData;
+  const headers = {};
+  if (body && !isForm) headers['content-type'] = 'application/json';
+  if (window.__KB_OWNER__) headers['x-kb-owner'] = window.__KB_OWNER__;
   const res = await fetch(BASE + path, {
     method,
-    headers: body && !isForm ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
   });
   if (raw) return res;
@@ -46,7 +52,14 @@ export async function uploadImage(file) {
   return request('POST', '/uploads', fd);
 }
 
+const EXPORT_KINDS = { '/export/json': 'json', '/export/json?reviews=false': 'json-content', '/export/markdown': 'markdown', '/export/reviews.csv': 'csv' };
+
+/** 导出文件。桌面应用弹出系统"另存为"对话框，返回保存路径（取消时返回 null） */
 export async function download(path, fallbackName) {
+  if (isDesktop() && EXPORT_KINDS[path]) {
+    const r = await api.post('/export/save', { kind: EXPORT_KINDS[path] });
+    return r.file;
+  }
   const res = await api.raw(path);
   if (!res.ok) throw new Error('导出失败');
   const name = decodeURIComponent((res.headers.get('content-disposition') || '').match(/filename="?([^"]+)"?/)?.[1] || fallbackName);
@@ -56,4 +69,5 @@ export async function download(path, fallbackName) {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return name;
 }

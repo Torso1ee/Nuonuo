@@ -1,33 +1,48 @@
 # 知识记忆 · 智能知识记忆与复习系统
 
-一个面向长期学习的个人知识管理工具：用多级目录组织知识点，把每个知识点拆成独立调度的复习卡片，通过主动回忆和 FSRS 间隔重复算法安排复习，并通过 REST API 与 MCP 服务器让外部 AI 工具直接把知识存进来。
+一个面向长期学习的个人知识管理**桌面应用**：用多级目录组织知识点，把每个知识点拆成独立调度的复习卡片，通过主动回忆和 FSRS 间隔重复算法安排复习，并通过 REST API 与 MCP 服务器让外部 AI 工具（Codex、Claude、Cursor 等）直接把知识存进来。
 
 > 学习 → AI 辅助整理 → 知识入库 → 主动回忆 → 智能复习 → 长期记忆
 
-## 快速开始
+- **后端**：Rust（axum + SQLite），FSRS-6 调度算法（与 ts-fsrs 逐步对照验证）
+- **桌面外壳**：Tauri 2（使用系统自带的 WebView2，安装包小、内存占用低）
+- **界面**：React，内嵌在程序中；无需浏览器，也无需安装 Node.js
 
-需要 **Node.js 22.13 或更高版本**（使用内置的 SQLite）。
+## 安装与使用
+
+运行安装包 `Nuonuo_<版本>_x64-setup.exe`（构建方法见下文），安装后从开始菜单或桌面打开"Nuonuo"。
+
+- 关闭窗口时应用最小化到**系统托盘**，复习提醒照常工作；在托盘图标上右键选择"退出"才会完全关闭。
+- 同一时间只运行一个实例，再次打开会切换到已有窗口。
+- 数据保存在 `%APPDATA%\com.nuonuo.knowledge\data\`（`knowledge.db` 数据库、`uploads\` 图片、`backups\` 备份）。
+
+### 从旧版（Node.js）迁移
+
+数据库格式完全相同。退出应用后，把旧版项目中的 `data\knowledge.db`（以及 `data\uploads\` 文件夹）复制到 `%APPDATA%\com.nuonuo.knowledge\data\`，覆盖新建的文件即可。也可以在旧版中导出"完整备份（JSON）"，再在新版"设置 → 数据管理"中恢复。
+
+## 开发
+
+需要：Rust（stable，MSVC 工具链）、Visual Studio C++ 生成工具、Node.js 20+（仅用于构建界面与测试）、WebView2（Windows 11 自带）。
 
 ```bash
 npm install
-npm run build     # 构建网页界面
-npm start         # 启动服务：http://127.0.0.1:5170
+npm run dev         # 开发模式：Tauri 窗口 + Vite 热更新
+npm run app:build   # 生成发布版与安装包（src-tauri/target/release/bundle/nsis/）
+npm test            # Rust 单元测试 + 接口与 MCP 端到端测试
 ```
 
-开发模式（前后端热更新）：
+无界面模式（只运行 HTTP 服务，用于测试或自动化）：
 
 ```bash
-npm run dev       # 打开 http://127.0.0.1:5173
+nuonuo.exe --server     # 环境变量：KB_DATA_DIR、KB_PORT、KB_OWNER_TOKEN
 ```
-
-首次启动会创建示例目录（数学 / 计算机 / 英语）和三个示例知识点。数据保存在 `data/` 目录（`knowledge.db` 数据库与 `uploads/` 图片）。
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
-| `KB_PORT` | `5170` | 服务端口 |
+| `KB_PORT` | `5170` | 内置服务端口（MCP 和外部工具通过它访问） |
 | `KB_HOST` | `127.0.0.1` | 监听地址（默认仅本机可访问） |
-| `KB_DATA_DIR` | `./data` | 数据目录 |
-| `KB_NO_SEED` | — | 设置后不创建示例数据 |
+| `KB_DATA_DIR` | `%APPDATA%\com.nuonuo.knowledge\data` | 数据目录 |
+| `KB_NO_SEED` | — | 设置后首次启动不创建示例数据 |
 
 ## 功能
 
@@ -35,129 +50,85 @@ npm run dev       # 打开 http://127.0.0.1:5173
 
 - **知识点**是知识的结构化单元：标题、详细说明、公式、证明/推导、典型例题、易错点、目录、标签、难度、重要程度、来源、关联知识点（双向引用）。
 - **复习卡片**从知识点派生，一个知识点可以有多张卡片，**每张卡片有独立的记忆状态、复习历史和下次复习时间**。例如"超几何分布"可以拆成定义、期望、方差、适用条件、推导五张卡片——记住了期望，就不必因为方差难记而反复复习期望。
-- 知识内容与记忆状态分开存储，知识点的掌握度由其卡片汇总得出。
-- 卡片的问题和答案中可以用 `{{kp.content}}`、`{{kp.formula}}`、`{{kp.proof}}` 等占位符引用知识点的最新内容，修改知识点后卡片自动同步。
-- 内置模板：通用、概念、数学定理、公式、英语单词、编程知识、错题。不同模板显示不同的字段名称，并自动生成合适的卡片。
+- 卡片中可用 `{{kp.content}}`、`{{kp.formula}}` 等占位符引用知识点的最新内容。
+- 内置模板：通用、概念、数学定理、公式、英语单词、编程知识、错题。
 
 ### 编辑与组织
 
-- Markdown 编辑与实时预览；LaTeX 数学公式（行内 `$...$`、独立 `$$...$$`）；表格、代码块与语法高亮；粘贴或拖入图片自动上传。
-- 无限层级目录树，支持拖拽排序、拖拽移动目录、把知识点拖进目录。
-- 全文搜索（标题、内容、标签），按目录（含子目录）、标签、收藏筛选。
-- 新建时自动检测相似/重复的知识点。
+Markdown 编辑与实时预览；LaTeX 公式（行内 `$...$`、独立 `$$...$$`，也兼容 `\(...\)`、`\[...\]`）；表格、代码高亮；粘贴或拖入图片。无限层级目录树，支持拖拽排序与移动；全文搜索；新建时自动检测相似知识点。
 
-### 主动回忆
+### 主动回忆与智能复习
 
-| 卡片类型 | 复习方式 |
-|---|---|
-| 问答 | 先看问题，尝试回答后显示答案 |
-| 填空 | 用 `{{答案}}` 标记挖空，复习时隐藏 |
-| 公式回忆 | 根据名称、条件或用途回忆公式 |
-| 证明推导 | 根据定理与条件回忆证明过程 |
-| 错题重做 | 重新作答曾经做错的题目 |
-| 自由回忆 | 只显示标题，回忆完整内容 |
-| AI 测验 | AI 根据知识点出题并评判回答（需配置 AI） |
-
-每张卡片复习后按 **1 完全忘记 / 2 回忆困难 / 3 正常回忆 / 4 轻松掌握** 评分（键盘 `空格` 显示答案，`1`–`4` 评分），按钮上会显示每个评分对应的下次复习时间。
-
-### 智能间隔重复（FSRS）
-
-- 使用 [FSRS](https://github.com/open-spaced-repetition/ts-fsrs) 算法，为每张卡片估计难度、稳定性和当前记忆保持率，在保持率降到目标值时安排复习。
-- 考虑卡片难度、历史评分、遗忘次数、上次复习时间、当前保持率和目标保持率；常忘的卡片间隔缩短，掌握好的逐渐延长。
-- 可选：按知识点**重要程度**调整目标保持率（越重要复习越频繁）。
-
-### 每日复习计划
-
-- 自动挑选今日到期的卡片，**逾期的和即将遗忘的优先**（遗忘风险 × 重要程度）。
-- 可设置每日复习上限、每日新卡片数和每日学习时长上限；超出部分自动顺延。
-- **考试模式**：设定考试日期和范围后，确保考前至少复习一次，并按剩余天数提高新卡片配额。
-- 每日复习提醒（页面横幅 + 系统通知）。
-- 按目录/标签复习，或自定义临时复习（全部 / 仅到期 / 最容易遗忘 / 仅新卡片）。
-- 预测未来 30 天每日复习量，标出超过上限的日子。
+- 问答、填空、公式回忆、证明推导、错题重做、自由回忆、AI 测验七种复习方式；复习后按 **1 完全忘记 / 2 回忆困难 / 3 正常回忆 / 4 轻松掌握** 评分（快捷键：`空格` 显示答案，`1`–`4` 评分）。
+- FSRS-6 为每张卡片估计难度、稳定性与记忆保持率；可按重要程度调整目标保持率。
+- 每日计划：逾期和即将遗忘的优先；每日复习数、新卡片数、学习时长上限；超出部分自动顺延；考试模式；系统通知提醒；按目录/标签或自定义范围复习；未来 30 天复习量预测。
 
 ### 学习统计
 
-知识点总数、今日复习进度、估计记忆保持率、掌握率、连续学习天数、掌握度分布、每日复习次数与时长趋势、复习回忆成功率趋势、未来复习量预测、各目录掌握度、容易遗忘的知识点，以及每个知识点的个人遗忘曲线。
-
-### 开放 AI 接口
-
-- **REST API**（`/api/v1`）：目录、知识点（单个/批量）、搜索、重复检测、掌握度、每日复习任务、提交复习结果、导入导出。详见 [docs/API.md](docs/API.md)。
-- **MCP 服务器**（`server/mcp.js`）：让 Claude Desktop、Claude Code、Cursor 等支持 MCP 的工具直接操作知识库。
-- **安全**：访问令牌认证（只保存哈希），读取 / 写入 / 删除三级权限，参数校验，所有写操作与越权尝试记入操作日志。修改设置、管理令牌和完整恢复仅允许在本机网页界面进行。
+今日进度、估计记忆保持率、掌握率、连续学习天数、掌握度分布、复习次数与时长趋势、回忆成功率趋势、复习量预测、各目录掌握度、容易遗忘的知识点、每个知识点的个人遗忘曲线。
 
 ### 数据管理
 
-- 完整备份与恢复（JSON，含记忆状态与复习记录）；仅导出知识内容；Markdown 导入导出；复习记录导出 CSV；数据库文件备份。
-- 核心功能不依赖任何 AI 服务。AI 测验可选用 Anthropic Claude 或任何 OpenAI 兼容接口（DeepSeek、通义千问、Kimi、本地 Ollama 等）。
+完整备份与恢复（JSON）、仅导出知识内容、Markdown 导入导出、复习记录导出 CSV、数据库文件备份。导出时使用系统"另存为"对话框。
 
 ## 连接 AI 工具（MCP）
 
-1. 启动知识库（`npm start`）。
-2. 打开 **设置 → 开放接口**，创建访问令牌（建议只勾选"读取"和"写入"），复制令牌。
-3. 把页面上显示的配置加入 AI 工具。以 Claude Desktop 为例（`claude_desktop_config.json`）：
+MCP 服务器内置在程序中：`nuonuo.exe --mcp`。使用时知识记忆应用需要保持运行（可最小化到托盘）。
 
-```json
-{
-  "mcpServers": {
-    "knowledge-base": {
-      "command": "node",
-      "args": ["D:\\Source\\Nuonuo\\server\\mcp.js"],
-      "env": {
-        "KB_API_URL": "http://127.0.0.1:5170/api/v1",
-        "KB_API_TOKEN": "kb_..."
-      }
-    }
-  }
-}
+1. 打开 **设置 → 开放接口**，创建访问令牌（建议只勾选"读取"和"写入"）。
+2. 页面会显示已填好程序路径和令牌的配置，选择对应的工具复制即可。
+
+**Codex**（`~/.codex/config.toml`）：
+
+```toml
+[mcp_servers.knowledge-base]
+command = 'C:\Users\<用户名>\AppData\Local\Nuonuo\nuonuo.exe'
+args = ["--mcp"]
+env = { KB_API_URL = "http://127.0.0.1:5170/api/v1", KB_API_TOKEN = "kb_..." }
 ```
 
-Claude Code：
+**Claude Code**：
 
 ```bash
-claude mcp add knowledge-base -e KB_API_TOKEN=kb_... -- node /path/to/server/mcp.js
+claude mcp add knowledge-base -e KB_API_TOKEN=kb_... -- "C:\Users\<用户名>\AppData\Local\Nuonuo\nuonuo.exe" --mcp
 ```
+
+**Claude Desktop / Cursor**：在设置页复制 JSON 配置。
 
 之后就可以在学习时对 AI 说：
 
 > 把超几何分布的定义、期望和方差整理成一个知识点，保存到 数学 / 概率论 / 概率分布。
 
-AI 会先查看目录结构，整理内容（保留 LaTeX 公式），为每个记忆点生成独立的卡片，检查是否已有相似知识点，然后保存。
+MCP 工具：`list_directories`、`create_directory`、`update_directory`、`search_knowledge`、`get_knowledge_point`、`create_knowledge_point`、`create_knowledge_points_bulk`、`update_knowledge_point`、`add_review_card`、`find_similar_knowledge`、`get_mastery`、`get_daily_review`、`submit_review`、`delete_knowledge_point`。
 
-MCP 工具一览：`list_directories`、`create_directory`、`update_directory`、`search_knowledge`、`get_knowledge_point`、`create_knowledge_point`、`create_knowledge_points_bulk`、`update_knowledge_point`、`add_review_card`、`find_similar_knowledge`、`get_mastery`、`get_daily_review`、`submit_review`、`delete_knowledge_point`。
+REST API 说明见 [docs/API.md](docs/API.md)。
 
 ## 项目结构
 
 ```text
-server/
-  index.js            HTTP 服务（API + 静态网页）
-  api.js              REST API 路由与参数校验
-  mcp.js              MCP 服务器（stdio，通过 REST API 访问）
-  db.js               SQLite 数据库与表结构
-  seed.js             首次启动的示例数据
-  services/
-    directories.js    目录树、路径解析、拖拽移动
-    knowledge.js      知识点、卡片、标签、链接、搜索、重复检测
-    templates.js      知识点模板与卡片类型
-    scheduler.js      FSRS 调度、记忆保持率、遗忘曲线
-    review.js         每日复习计划、自定义复习、复习量预测
-    stats.js          学习统计
-    auth.js           访问令牌、权限、操作日志
-    backup.js         备份、恢复、导入导出
-    ai.js             AI 出题与评判（可选）
-web/src/              网页界面（React + Vite）
-test/                 接口与 MCP 端到端测试（npm test）
+src-tauri/                Rust 后端与桌面外壳
+  src/main.rs             入口：默认启动桌面应用；--mcp 运行 MCP 服务器；--server 无界面模式
+  src/lib.rs              Tauri 窗口、托盘、单实例、提醒、另存为对话框
+  src/server.rs           HTTP 服务：REST API、认证与操作日志、内嵌界面
+  src/mcp.rs              MCP 服务器（stdio JSON-RPC）
+  src/fsrs.rs             FSRS-6 算法（移植自 ts-fsrs 5.4.2）
+  src/scheduler.rs        重要程度、考试模式、复习记录、掌握度
+  src/knowledge.rs        知识点、卡片、标签、链接、搜索、重复检测
+  src/directories.rs      目录树、路径解析、拖拽移动
+  src/review.rs           每日计划、自定义复习、复习量预测
+  src/stats.rs            学习统计
+  src/backup.rs           备份、恢复、导入导出
+  src/auth.rs             访问令牌、权限、操作日志
+  src/ai.rs               AI 出题与评判（可选）
+  src/math.rs             数学公式分隔符规范化
+  tests/fsrs_reference.json  ts-fsrs 生成的 FSRS 参考数据
+web/src/                  界面（React + Vite）
+test/                     接口与 MCP 端到端测试（启动 Rust 后端的无界面模式）
 ```
-
-## 测试
-
-```bash
-npm test
-```
-
-测试会在临时目录中启动独立的服务器实例，不影响你的数据。
 
 ## 安全说明
 
-- 服务默认只监听 `127.0.0.1`。网页界面只接受来自本机、同源、且 Host 为本机地址的请求；其他所有访问都必须携带访问令牌。
-- 如需在局域网中使用（`KB_HOST=0.0.0.0`），网页界面仍只能在本机打开；其他设备需通过令牌访问 API。请勿直接暴露到公网。
-- AI 服务的 API 密钥保存在本机数据库中，不会通过接口返回，也不会包含在导出文件里。
+- 内置服务只监听 `127.0.0.1`。应用窗口使用每次启动随机生成的所有者令牌，并校验来源地址与 Host（防止恶意网页通过 DNS 重绑定访问）；其他访问都必须携带访问令牌。
+- 外部令牌分读取 / 写入 / 删除三级权限；修改设置、管理令牌、完整恢复仅允许在应用界面中进行；所有写操作和越权尝试都记入操作日志。
+- 应用窗口只显示本机页面，外部链接在系统浏览器中打开。
+- AI 服务的 API 密钥只保存在本机数据库中，不会通过接口返回，也不会包含在导出文件里。

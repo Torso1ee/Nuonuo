@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { BIN, OWNER } from './helpers.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
@@ -15,7 +16,7 @@ let server, client;
 const text = (r) => r.content.map((c) => c.text).join('\n');
 
 before(async () => {
-  server = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, KB_DATA_DIR: dataDir, KB_PORT: String(PORT) }, stdio: 'ignore' });
+  server = spawn(BIN, ['--server'], { env: { ...process.env, KB_DATA_DIR: dataDir, KB_PORT: String(PORT), KB_OWNER_TOKEN: OWNER }, stdio: 'ignore' });
   for (let i = 0; i < 50; i++) {
     try {
       await fetch(`${B}/meta`);
@@ -24,9 +25,9 @@ before(async () => {
       await new Promise((r) => setTimeout(r, 100));
     }
   }
-  const tok = await fetch(`${B}/tokens`, { method: 'POST', headers: { 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }, body: JSON.stringify({ name: 'MCP 测试', scopes: ['read', 'write'] }) }).then((r) => r.json());
+  const tok = await fetch(`${B}/tokens`, { method: 'POST', headers: { 'x-kb-owner': OWNER, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'MCP 测试', scopes: ['read', 'write'] }) }).then((r) => r.json());
   client = new Client({ name: 'test', version: '1.0.0' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: ['server/mcp.js'], env: { ...process.env, KB_API_URL: B, KB_API_TOKEN: tok.token } }));
+  await client.connect(new StdioClientTransport({ command: BIN, args: ['--mcp'], env: { ...process.env, KB_API_URL: B, KB_API_TOKEN: tok.token } }));
 });
 after(async () => {
   await client?.close();

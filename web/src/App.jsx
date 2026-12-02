@@ -31,7 +31,8 @@ function useReminder(navigate) {
         if (!plan.counts.remaining) return;
         const msg = `今天还有 ${plan.counts.remaining} 张卡片待复习，预计 ${plan.estimated_minutes} 分钟。`;
         setBanner(msg);
-        if ('Notification' in window && Notification.permission === 'granted') {
+        // 桌面应用由后端发送系统通知；浏览器中才使用网页通知
+        if (!window.__KB_DESKTOP__ && 'Notification' in window && Notification.permission === 'granted') {
           const n = new Notification('该复习了', { body: msg });
           n.onclick = () => {
             window.focus();

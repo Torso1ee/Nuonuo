@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, download } from '../api.js';
+import { api, download, isDesktop } from '../api.js';
 import { useLoad, useMeta, useToast, useDialog, ErrorBox, DirSelect, Modal, fmtDate } from '../components/ui.jsx';
 
 const TABS = [
@@ -167,14 +167,16 @@ function ExamSettings({ s, save }) {
           <input className="input" type="time" value={d.reminder_time} onChange={(e) => set({ reminder_time: e.target.value })} />
         </div>
         <p className="hint" style={{ margin: 0 }}>
-          提醒在本页面打开时生效（页面顶部横幅；允许通知后也会弹出系统通知）。
-          {notifState === 'denied' && ' 浏览器已禁止通知，请在浏览器设置中开启。'}
+          {isDesktop()
+            ? '到点后弹出系统通知。关闭窗口时应用会最小化到系统托盘，提醒照常工作；从托盘菜单选择"退出"才会完全关闭。'
+            : '提醒在本页面打开时生效（页面顶部横幅；允许通知后也会弹出系统通知）。'}
+          {!isDesktop() && notifState === 'denied' && ' 浏览器已禁止通知，请在浏览器设置中开启。'}
         </p>
         <div className="row">
           <button className="btn primary" onClick={() => save({ reminder_enabled: d.reminder_enabled, reminder_time: d.reminder_time })}>
             保存
           </button>
-          {notifState === 'default' && (
+          {!isDesktop() && notifState === 'default' && (
             <button className="btn" onClick={() => Notification.requestPermission().then((p) => toast(p === 'granted' ? '已允许系统通知' : '未允许系统通知'))}>
               允许系统通知
             </button>
@@ -257,9 +259,28 @@ function ApiSettings() {
   };
 
   const tokenValue = created?.token || '<你的访问令牌>';
-  const mcpConfig = info.data
-    ? JSON.stringify({ mcpServers: { 'knowledge-base': { command: 'node', args: [info.data.mcp_script], env: { KB_API_URL: info.data.api_url, KB_API_TOKEN: tokenValue } } } }, null, 2)
-    : '';
+  const [client, setClient] = useState('codex');
+  const d = info.data;
+  const mcpConfigs = d
+    ? {
+        codex: {
+          label: 'Codex',
+          hint: '加入 ~/.codex/config.toml（Windows：C:\\Users\\<用户名>\\.codex\\config.toml），然后重启 Codex，输入 /mcp 确认已连接。',
+          text: `[mcp_servers.knowledge-base]\ncommand = '${d.command}'\nargs = ["--mcp"]\nenv = { KB_API_URL = "${d.api_url}", KB_API_TOKEN = "${tokenValue}" }`,
+        },
+        json: {
+          label: 'Claude Desktop / Cursor',
+          hint: '加入 Claude Desktop 的 claude_desktop_config.json 或 Cursor 的 mcp.json，然后重启该工具。',
+          text: JSON.stringify({ mcpServers: { 'knowledge-base': { command: d.command, args: d.args, env: { KB_API_URL: d.api_url, KB_API_TOKEN: tokenValue } } } }, null, 2),
+        },
+        claude: {
+          label: 'Claude Code',
+          hint: '在终端中运行：',
+          text: `claude mcp add knowledge-base -e KB_API_URL=${d.api_url} -e KB_API_TOKEN=${tokenValue} -- "${d.command}" --mcp`,
+        },
+      }
+    : null;
+  const mcp = mcpConfigs?.[client];
   const copy = (t) => navigator.clipboard?.writeText(t).then(() => toast('已复制'), () => toast('复制失败，请手动选择复制'));
 
   return (
@@ -324,15 +345,27 @@ function ApiSettings() {
       <div className="card card-pad stack">
         <h2>MCP 服务器</h2>
         <p className="muted small" style={{ margin: 0 }}>
-          把下面的配置加入 Claude Desktop（claude_desktop_config.json）、Cursor 等支持 MCP 的工具。之后就可以直接对 AI 说："把超几何分布的定义、期望和方差整理成知识点，保存到 数学/概率论/概率分布"。知识库服务需要保持运行。
+          MCP 服务器内置在本应用中（{d ? <code>{d.command} --mcp</code> : '…'}），无需安装 Node.js。配置好后就可以直接对 AI 说："把超几何分布的定义、期望和方差整理成知识点，保存到 数学/概率论/概率分布"。使用时本应用需要保持运行（可最小化到托盘）。
         </p>
-        <div className="code-block">{mcpConfig}</div>
-        <div className="row">
-          <button className="btn sm" onClick={() => copy(mcpConfig)}>
-            复制配置
-          </button>
-          <span className="small faint">Claude Code 用户也可运行：claude mcp add knowledge-base -e KB_API_TOKEN={created ? '…' : '<令牌>'} -- node "{info.data?.mcp_script}"</span>
-        </div>
+        {!created && <div className="alert info small">先在上方创建令牌，配置中会自动填入令牌。</div>}
+        {mcpConfigs && (
+          <>
+            <div className="row" role="tablist">
+              {Object.entries(mcpConfigs).map(([k, v]) => (
+                <button key={k} className={`btn sm ${client === k ? 'primary' : ''}`} onClick={() => setClient(k)} role="tab" aria-selected={client === k}>
+                  {v.label}
+                </button>
+              ))}
+            </div>
+            <span className="small muted">{mcp.hint}</span>
+            <div className="code-block">{mcp.text}</div>
+            <div>
+              <button className="btn sm" onClick={() => copy(mcp.text)}>
+                复制
+              </button>
+            </div>
+          </>
+        )}
         <p className="small muted" style={{ margin: 0 }}>
           提供的工具：查看/创建/修改目录、搜索与查看知识点、保存知识点（单个/批量，自动检测重复）、更新知识点、添加卡片、查询掌握度、获取今日复习任务、提交复习结果、删除知识点（需删除权限）。
         </p>
@@ -420,6 +453,8 @@ function DataSettings() {
       setBusy(false);
     }
   };
+  const exportFile = (path, name) =>
+    download(path, name).then((f) => f && toast(isDesktop() ? `已保存到 ${f}` : '已开始下载'), toast);
   const fileBackup = async () => {
     try {
       const r = await api.post('/backup/file');
@@ -434,16 +469,16 @@ function DataSettings() {
       <div className="card card-pad stack">
         <h2>导出</h2>
         <div className="row">
-          <button className="btn" onClick={() => download('/export/json', 'backup.json').catch(toast)}>
+          <button className="btn" onClick={() => exportFile('/export/json', 'backup.json')}>
             完整备份（JSON）
           </button>
-          <button className="btn" onClick={() => download('/export/json?reviews=false', 'knowledge.json').catch(toast)}>
+          <button className="btn" onClick={() => exportFile('/export/json?reviews=false', 'knowledge.json')}>
             仅知识内容（JSON）
           </button>
-          <button className="btn" onClick={() => download('/export/markdown', 'knowledge.md').catch(toast)}>
+          <button className="btn" onClick={() => exportFile('/export/markdown', 'knowledge.md')}>
             知识内容（Markdown）
           </button>
-          <button className="btn" onClick={() => download('/export/reviews.csv', 'reviews.csv').catch(toast)}>
+          <button className="btn" onClick={() => exportFile('/export/reviews.csv', 'reviews.csv')}>
             复习记录（CSV）
           </button>
           <button className="btn" onClick={fileBackup}>
@@ -499,7 +534,7 @@ function AuditLog() {
           <option value="">全部来源</option>
           {actors.map((a) => (
             <option key={a} value={a}>
-              {a === 'owner' ? '本机（网页界面）' : a}
+              {a === 'owner' ? '本机（应用界面）' : a}
             </option>
           ))}
         </select>
