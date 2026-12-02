@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: 构建与测试（Windows）
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建界面
+        run: npm run build
+
+      - name: Rust 单元测试（含 FSRS 对照、配置文件读写）
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: 构建程序
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+
+      - name: 接口与 MCP 端到端测试
+        run: node --test test/*.test.js

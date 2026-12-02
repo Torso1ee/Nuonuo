@@ -1,6 +1,6 @@
 {
   "name": "nuonuo-knowledge",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "private": true,
   "description": "智能知识记忆与复习系统（Tauri 桌面应用）",
   "type": "module",
@@ -10,7 +10,8 @@
     "build": "vite build",
     "app:build": "tauri build",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml --lib && cargo build --manifest-path src-tauri/Cargo.toml && node --test test/*.test.js",
-    "gen:fsrs-reference": "node scripts/gen-fsrs-reference.mjs"
+    "gen:fsrs-reference": "node scripts/gen-fsrs-reference.mjs",
+    "release": "node scripts/release.mjs"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

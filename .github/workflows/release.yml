@@ -1,0 +1,72 @@
+name: Release
+
+# 推送形如 v1.2.3 的标签时：先跑完整测试，再构建安装包并发布到 GitHub Releases。
+# 发版：npm run release 1.2.3（自动修改版本号、提交、打标签），然后 git push --follow-tags
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: 构建并发布
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查标签与版本号一致
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          $conf = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ($tag -ne $conf) { throw "标签 v$tag 与 tauri.conf.json 中的版本 $conf 不一致，请使用 npm run release 发版" }
+          "VERSION=$tag" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建安装包
+        run: npm run app:build
+
+      - name: 整理发布文件
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "src-tauri/target/release/bundle/nsis/Nuonuo_${env:VERSION}_x64-setup.exe" out/
+          Copy-Item src-tauri/target/release/nuonuo.exe "out/Nuonuo_${env:VERSION}_x64_portable.exe"
+          Get-ChildItem out | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content out/SHA256SUMS.txt
+          Get-Content out/SHA256SUMS.txt
+
+      - name: 发布到 GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          name: 知识记忆 v${{ env.VERSION }}
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            ## 下载
+
+            - **Nuonuo_${{ env.VERSION }}_x64-setup.exe**：安装版（推荐），安装到当前用户，无需管理员权限
+            - **Nuonuo_${{ env.VERSION }}_x64_portable.exe**：免安装版，直接运行（需要系统自带的 WebView2，Windows 10/11 一般已安装）
+
+            安装包未进行代码签名，首次运行时 Windows SmartScreen 可能提示"未知发布者"，点击"更多信息 → 仍要运行"即可。
+            升级时先在托盘图标上右键"退出"，再运行新的安装包；数据保存在 %APPDATA%\com.nuonuo.knowledge，不会丢失。
+          files: out/*

@@ -1,5 +1,7 @@
 # 知识记忆 · 智能知识记忆与复习系统
 
+[![CI](https://github.com/Torso1ee/Nuonuo/actions/workflows/ci.yml/badge.svg)](https://github.com/Torso1ee/Nuonuo/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Torso1ee/Nuonuo?include_prereleases)](https://github.com/Torso1ee/Nuonuo/releases/latest)
+
 一个面向长期学习的个人知识管理**桌面应用**：用多级目录组织知识点，把每个知识点拆成独立调度的复习卡片，通过主动回忆和 FSRS 间隔重复算法安排复习，并通过 REST API 与 MCP 服务器让外部 AI 工具（Codex、Claude、Cursor 等）直接把知识存进来。
 
 > 学习 → AI 辅助整理 → 知识入库 → 主动回忆 → 智能复习 → 长期记忆
@@ -10,7 +12,7 @@
 
 ## 安装与使用
 
-运行安装包 `Nuonuo_<版本>_x64-setup.exe`（构建方法见下文），安装后从开始菜单或桌面打开"Nuonuo"。
+从 [Releases](https://github.com/Torso1ee/Nuonuo/releases/latest) 下载 `Nuonuo_<版本>_x64-setup.exe` 并运行（也可下载免安装版 `_portable.exe`），安装后从开始菜单或桌面打开"Nuonuo"。
 
 - 关闭窗口时应用最小化到**系统托盘**，复习提醒照常工作；在托盘图标上右键选择"退出"才会完全关闭。
 - 同一时间只运行一个实例，再次打开会切换到已有窗口。
@@ -30,6 +32,18 @@ npm run dev         # 开发模式：Tauri 窗口 + Vite 热更新
 npm run app:build   # 生成发布版与安装包（src-tauri/target/release/bundle/nsis/）
 npm test            # Rust 单元测试 + 接口与 MCP 端到端测试
 ```
+
+### 持续集成与发布
+
+- 每次推送到 `main` 或提交 Pull Request，GitHub Actions 会在 Windows 上构建并运行全部测试（`.github/workflows/ci.yml`）。
+- 发布新版本：
+
+  ```bash
+  npm run release 0.3.0      # 同步修改各处版本号，提交并打标签 v0.3.0
+  git push --follow-tags     # 推送后自动测试、构建安装包并发布到 GitHub Releases
+  ```
+
+  标签带连字符（如 `v0.3.0-beta.1`）时发布为预发布版本。
 
 无界面模式（只运行 HTTP 服务，用于测试或自动化）：
 
