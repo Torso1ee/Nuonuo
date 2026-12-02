@@ -1,0 +1,135 @@
+import { useEffect, useState } from 'react';
+import { NavLink, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
+import { api } from './api.js';
+import { Icon, MetaContext, useLoad, ErrorBox } from './components/ui.jsx';
+import Today from './pages/Today.jsx';
+import Knowledge from './pages/Knowledge.jsx';
+import Review from './pages/Review.jsx';
+import Stats from './pages/Stats.jsx';
+import Settings from './pages/Settings.jsx';
+
+/** 每日复习提醒：页面打开期间，到点且仍有待复习卡片时提醒一次 */
+function useReminder(navigate) {
+  const [banner, setBanner] = useState(null);
+  useEffect(() => {
+    const check = async () => {
+      try {
+        const s = await api.get('/settings');
+        if (!s.reminder_enabled) return;
+        const now = new Date();
+        const [h, m] = s.reminder_time.split(':').map(Number);
+        if (now.getHours() * 60 + now.getMinutes() < h * 60 + m) return;
+        const key = `kb-reminded-${now.toDateString()}`;
+        let reminded = false;
+        try {
+          reminded = !!localStorage.getItem(key);
+        } catch {
+          /* 存储不可用时每次都提醒 */
+        }
+        if (reminded) return;
+        const plan = await api.get('/review/plan');
+        if (!plan.counts.remaining) return;
+        const msg = `今天还有 ${plan.counts.remaining} 张卡片待复习，预计 ${plan.estimated_minutes} 分钟。`;
+        setBanner(msg);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          const n = new Notification('该复习了', { body: msg });
+          n.onclick = () => {
+            window.focus();
+            navigate('/review');
+          };
+        }
+        try {
+          localStorage.setItem(key, '1');
+        } catch {
+          /* 忽略 */
+        }
+      } catch {
+        /* 忽略提醒检查失败 */
+      }
+    };
+    check();
+    const t = setInterval(check, 60000);
+    return () => clearInterval(t);
+  }, [navigate]);
+  return [banner, setBanner];
+}
+
+export default function App() {
+  const meta = useLoad(() => api.get('/meta'), []);
+  const navigate = useNavigate();
+  const loc = useLocation();
+  const [banner, setBanner] = useReminder(navigate);
+  const [due, setDue] = useState(null);
+
+  useEffect(() => {
+    api.get('/review/plan').then((p) => setDue(p.counts.remaining), () => {});
+  }, [loc.pathname]);
+
+  if (meta.error)
+    return (
+      <div className="page">
+        <ErrorBox error={meta.error} />
+        <p className="muted">请确认后端服务已启动（npm run dev 或 npm start），并通过本机地址访问。</p>
+      </div>
+    );
+  if (!meta.data) return null;
+
+  const inReview = loc.pathname.startsWith('/review');
+  return (
+    <MetaContext.Provider value={{ ...meta.data, reload: meta.reload }}>
+      <div className="app">
+        {!inReview && (
+          <nav className="nav" aria-label="主导航">
+            <div className="brand">
+              <div className="brand-mark">忆</div>
+              <div>
+                知识记忆
+                <small>智能复习系统</small>
+              </div>
+            </div>
+            <NavLink to="/" end>
+              <Icon name="today" /> 今日
+              {due > 0 && <span className="badge-count">{due}</span>}
+            </NavLink>
+            <NavLink to="/kb">
+              <Icon name="book" /> 知识库
+            </NavLink>
+            <NavLink to="/stats">
+              <Icon name="chart" /> 学习统计
+            </NavLink>
+            <NavLink to="/settings">
+              <Icon name="settings" /> 设置
+            </NavLink>
+            <div className="nav-spacer" />
+            <button className="btn primary" onClick={() => navigate('/kb/new')}>
+              <Icon name="plus" /> 新建知识点
+            </button>
+          </nav>
+        )}
+        <main className="main">
+          {banner && !inReview && (
+            <div className="banner">
+              <Icon name="bell" />
+              <span>{banner}</span>
+              <span className="spacer" />
+              <button className="btn sm primary" onClick={() => (setBanner(null), navigate('/review'))}>
+                开始复习
+              </button>
+              <button className="btn sm ghost" onClick={() => setBanner(null)}>
+                稍后
+              </button>
+            </div>
+          )}
+          <Routes>
+            <Route path="/" element={<Today />} />
+            <Route path="/kb/*" element={<Knowledge />} />
+            <Route path="/review" element={<Review />} />
+            <Route path="/stats" element={<Stats />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="*" element={<div className="page empty">页面不存在</div>} />
+          </Routes>
+        </main>
+      </div>
+    </MetaContext.Provider>
+  );
+}
