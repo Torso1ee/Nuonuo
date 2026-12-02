@@ -1,6 +1,6 @@
 [package]
 name = "nuonuo"
-version = "0.2.0"
+version = "0.2.1"
 description = "智能知识记忆与复习系统"
 edition = "2024"
 rust-version = "1.85"

@@ -1,6 +1,6 @@
 {
   "name": "nuonuo-knowledge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "智能知识记忆与复习系统（Tauri 桌面应用）",
   "type": "module",
