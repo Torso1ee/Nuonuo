@@ -50,7 +50,7 @@ pub fn overview(c: &Connection, at: DateTime<Utc>) -> R<Value> {
             mastered += 1;
         }
     }
-    let plan = review::daily_plan(c, &Scope { directory_id: None, tag: None, kp_id: None }, false, at)?;
+    let plan = review::daily_plan(c, &Scope::default(), false, at)?;
     let (_, end) = st.bounds(at);
     Ok(json!({
         "knowledge_points": kps,
@@ -225,5 +225,6 @@ pub fn dashboard(c: &Connection, at: DateTime<Utc>) -> R<Value> {
         "forecast": review::forecast(c, 30, at)?,
         "directories": by_directory(c, at)?,
         "weak": weak_points(c, 20, at)?,
+        "graph": crate::graph::stats(c, at)?,
     }))
 }

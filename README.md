@@ -62,14 +62,23 @@ nuonuo.exe --server     # 环境变量：KB_DATA_DIR、KB_PORT、KB_OWNER_TOKEN
 
 ### 知识点与复习卡片
 
-- **知识点**是知识的结构化单元：标题、详细说明、公式、证明/推导、典型例题、易错点、目录、标签、难度、重要程度、来源、关联知识点（双向引用）。
+- **知识点**是知识的结构化单元：标题、详细说明、公式、证明/推导、典型例题、易错点、目录、标签、难度、重要程度、笔记、来源，以及与其他知识点的关系。
 - **复习卡片**从知识点派生，一个知识点可以有多张卡片，**每张卡片有独立的记忆状态、复习历史和下次复习时间**。例如"超几何分布"可以拆成定义、期望、方差、适用条件、推导五张卡片——记住了期望，就不必因为方差难记而反复复习期望。
 - 卡片中可用 `{{kp.content}}`、`{{kp.formula}}` 等占位符引用知识点的最新内容。
+- 卡片可以填写提示，复习时先看提示再看答案。
 - 内置模板：通用、概念、数学定理、公式、英语单词、编程知识、错题。
 
 ### 编辑与组织
 
 Markdown 编辑与实时预览；LaTeX 公式（行内 `$...$`、独立 `$$...$$`，也兼容 `\(...\)`、`\[...\]`）；表格、代码高亮；粘贴或拖入图片。无限层级目录树，支持拖拽排序与移动；全文搜索；新建时自动检测相似知识点。
+
+### 知识图谱
+
+- 知识点之间可以建立**有类型、有方向**的关系：前置于、推导自、推广了、特例于、应用于、例证、属于、对比、相关，也可以自定义类型；每条关系可附说明与依据，不受目录限制。
+- 图谱页面：全局、按目录或以某个知识点为中心查看；搜索定位、缩放、拖动、按目录折叠、逐步展开相邻知识点；按关系类型、标签、掌握等级、复习状态筛选；另有列表视图。颜色表示掌握等级，形状表示知识点类别，橙点表示有到期卡片。
+- 发现关联：根据正文提及、标签和文字相似度（或已配置的 AI 服务）提出建议。**建议以虚线显示，接受后才成为正式关系**，可逐条修改或批量处理。
+- 学习路径与专项复习：按前置关系给出建议学习顺序，并可复习某个知识点、它的全部前置知识或相邻知识点。前置关系形成循环时会提示。
+- 外部 AI 工具修改图谱后，打开的图谱页面会在几秒内自动更新。
 
 ### 主动回忆与智能复习
 
@@ -79,11 +88,11 @@ Markdown 编辑与实时预览；LaTeX 公式（行内 `$...$`、独立 `$$...$$
 
 ### 学习统计
 
-今日进度、估计记忆保持率、掌握率、连续学习天数、掌握度分布、复习次数与时长趋势、回忆成功率趋势、复习量预测、各目录掌握度、容易遗忘的知识点、每个知识点的个人遗忘曲线。
+今日进度、估计记忆保持率、掌握率、连续学习天数、掌握度分布、复习次数与时长趋势、回忆成功率趋势、复习量预测、各目录掌握度、容易遗忘的知识点、每个知识点的个人遗忘曲线，以及知识网络的关联覆盖率、孤立知识点、薄弱的前置知识和各主题掌握度。
 
 ### 数据管理
 
-完整备份与恢复（JSON）、仅导出知识内容、Markdown 导入导出、复习记录导出 CSV、数据库文件备份。导出时使用系统"另存为"对话框。
+完整备份与恢复（JSON，包含关系与建议）、仅导出知识内容、Markdown 导入导出（保留知识点之间的关系）、复习记录导出 CSV、数据库文件备份。导出时使用系统"另存为"对话框。
 
 ## 连接 AI 工具（MCP）
 
@@ -108,7 +117,9 @@ args = ["--mcp"]
 
 > 把超几何分布的定义、期望和方差整理成一个知识点，保存到 数学 / 概率论 / 概率分布。
 
-MCP 工具：`list_directories`、`create_directory`、`update_directory`、`search_knowledge`、`get_knowledge_point`、`create_knowledge_point`、`create_knowledge_points_bulk`、`update_knowledge_point`、`add_review_card`、`find_similar_knowledge`、`get_mastery`、`get_daily_review`、`submit_review`、`delete_knowledge_point`。
+MCP 工具：`list_directories`、`create_directory`、`update_directory`、`search_knowledge`、`get_knowledge_point`、`create_knowledge_point`、`create_knowledge_points_bulk`、`update_knowledge_point`、`add_review_card`、`get_review_card`、`update_review_card`、`delete_review_card`、`find_similar_knowledge`、`get_mastery`、`get_daily_review`、`submit_review`、`delete_knowledge_point`。
+
+知识图谱工具：`get_knowledge_graph`、`get_knowledge_neighbors`、`list_knowledge_relationships`、`get_knowledge_relationship`、`create_knowledge_relationship`、`update_knowledge_relationship`、`delete_knowledge_relationship`、`batch_upsert_knowledge_relationships`、`suggest_knowledge_relationships`、`list_relationship_suggestions`、`review_relationship_suggestion`、`find_knowledge_paths`、`get_prerequisite_chain`、`get_graph_review_candidates`、`list_relationship_types`、`create_relationship_type`。
 
 REST API 说明见 [docs/API.md](docs/API.md)。
 
@@ -124,7 +135,9 @@ src-tauri/                Rust 后端与桌面外壳
   src/paths.rs            数据目录与本机连接信息（runtime.json、mcp-token）
   src/fsrs.rs             FSRS-6 算法（移植自 ts-fsrs 5.4.2）
   src/scheduler.rs        重要程度、考试模式、复习记录、掌握度
-  src/knowledge.rs        知识点、卡片、标签、链接、搜索、重复检测
+  src/knowledge.rs        知识点、卡片、标签、搜索、重复检测
+  src/graph.rs            知识图谱：关系、邻域、路径、前置链、图谱复习与统计
+  src/suggestions.rs      关系建议：规则匹配、AI 发现、确认与拒绝
   src/directories.rs      目录树、路径解析、拖拽移动
   src/review.rs           每日计划、自定义复习、复习量预测
   src/stats.rs            学习统计

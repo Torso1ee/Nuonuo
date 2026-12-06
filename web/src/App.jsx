@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { Icon, MetaContext, useLoad, ErrorBox } from './components/ui.jsx';
 import Today from './pages/Today.jsx';
 import Knowledge from './pages/Knowledge.jsx';
+import Graph from './pages/Graph.jsx';
 import Review from './pages/Review.jsx';
 import Stats from './pages/Stats.jsx';
 import Settings from './pages/Settings.jsx';
@@ -95,6 +96,9 @@ export default function App() {
             <NavLink to="/kb">
               <Icon name="book" /> 知识库
             </NavLink>
+            <NavLink to="/graph">
+              <Icon name="graph" /> 知识图谱
+            </NavLink>
             <NavLink to="/stats">
               <Icon name="chart" /> 学习统计
             </NavLink>
@@ -124,6 +128,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Today />} />
             <Route path="/kb/*" element={<Knowledge />} />
+            <Route path="/graph" element={<Graph />} />
             <Route path="/review" element={<Review />} />
             <Route path="/stats" element={<Stats />} />
             <Route path="/settings" element={<Settings />} />

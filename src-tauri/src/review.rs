@@ -11,10 +11,15 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 use serde_json::{Value, json};
 
+#[derive(Default)]
 pub struct Scope {
     pub directory_id: Option<i64>,
+    /// 只包含目录本身，不含子目录
+    pub exclude_sub: bool,
     pub tag: Option<String>,
     pub kp_id: Option<i64>,
+    /// 限定一组知识点（图谱复习）
+    pub kp_ids: Option<Vec<i64>>,
 }
 
 struct Row {
@@ -31,7 +36,7 @@ fn filter(c: &Connection, s: &Scope) -> R<(String, Vec<SqlValue>)> {
     let mut w = vec!["c.suspended = 0".to_string()];
     let mut p = vec![];
     if let Some(d) = s.directory_id {
-        let ids = directories::subtree_ids(c, d)?;
+        let ids = if s.exclude_sub { vec![d] } else { directories::subtree_ids(c, d)? };
         w.push(format!("k.directory_id IN ({})", placeholders(ids.len())));
         p.extend(sql_ids(&ids));
     }
@@ -42,6 +47,10 @@ fn filter(c: &Connection, s: &Scope) -> R<(String, Vec<SqlValue>)> {
     if let Some(k) = s.kp_id {
         w.push("k.id = ?".into());
         p.push(SqlValue::Integer(k));
+    }
+    if let Some(ids) = &s.kp_ids {
+        w.push(format!("k.id IN ({})", placeholders(ids.len())));
+        p.extend(sql_ids(ids));
     }
     Ok((w.join(" AND "), p))
 }
@@ -174,7 +183,7 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
             "deferred": deferred,
             "remaining": remaining,
         },
-        "limits": { "daily_review_limit": st.daily_review_limit, "daily_new_limit": st.daily_new_limit, "daily_minutes": st.daily_minutes, "avg_seconds_per_card": secs.round() },
+        "limits": { "daily_review_limit": st.daily_review_limit, "daily_new_limit": st.daily_new_limit, "daily_minutes": st.daily_minutes, "avg_seconds_per_card": secs.round(), "remaining_capacity": capacity, "remaining_new": new_limit },
         "estimated_minutes": (remaining as f64 * secs / 60.0).round(),
         "exam": exam,
     });
@@ -186,6 +195,13 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
 
 /// 自定义复习：mode = all | due | weak | new
 pub fn custom_session(c: &Connection, scope: &Scope, mode: &str, limit: usize, at: DateTime<Utc>) -> R<Vec<Value>> {
+    let mut list = session_cards(c, scope, mode, at)?;
+    list.truncate(limit.clamp(1, 500));
+    Ok(list)
+}
+
+/// 范围内符合条件的全部卡片（已排序，不限数量）
+pub fn session_cards(c: &Connection, scope: &Scope, mode: &str, at: DateTime<Utc>) -> R<Vec<Value>> {
     let st = settings::get(c)?;
     let (w, p) = filter(c, scope)?;
     let (_, end) = st.bounds(at);
@@ -207,11 +223,11 @@ pub fn custom_session(c: &Connection, scope: &Scope, mode: &str, limit: usize, a
     let paths = path_map(c)?;
     Ok(list
         .into_iter()
-        .take(limit.clamp(1, 500))
         .map(|(r, rr)| {
             json!({
                 "card_id": r.card_id, "kp_id": r.kp_id, "title": r.title, "type": r.kind, "type_label": card_type_name(&r.kind),
                 "directory_path": paths.get(r.directory_id), "kind": if r.state.state == 0 { "new" } else { "review" }, "retrievability": r3(rr),
+                "due": if r.state.state == 0 { Value::Null } else { json!(r.state.due_raw) }, "is_due": r.state.state != 0 && r.state.due < end,
             })
         })
         .collect())
@@ -225,11 +241,11 @@ pub fn card_for_review(c: &Connection, card_id: i64, at: DateTime<Utc>) -> R<Val
     let state = scheduler::load_state(c, card_id)?.ok_or_else(|| ApiError::not_found("卡片状态不存在"))?;
     let paths = path_map(c)?;
     let kind = card.s("type");
-    let base = json!({ "id": card_id, "kp_id": kp.i("id"), "type": kind, "type_label": card_type_name(&kind), "prompt": card.s("prompt"), "answer": card.s("answer") });
+    let base = json!({ "id": card_id, "kp_id": kp.i("id"), "type": kind, "type_label": card_type_name(&kind), "prompt": card.s("prompt"), "answer": card.s("answer"), "hint": card.s("hint") });
     let mut out = render_card(&base, &kp);
     out["kp"] = json!({
         "id": kp.i("id"), "title": kp.s("title"), "template": kp.s("template"), "content": kp.s("content"), "formula": kp.s("formula"),
-        "proof": kp.s("proof"), "examples": kp.s("examples"), "pitfalls": kp.s("pitfalls"), "importance": kp.i("importance"),
+        "proof": kp.s("proof"), "examples": kp.s("examples"), "pitfalls": kp.s("pitfalls"), "notes": kp.s("notes"), "importance": kp.i("importance"),
         "difficulty": kp.i("difficulty"), "directory_path": paths.get(kp.opt_i("directory_id")),
     });
     out["memory"] = decorate(&state, at, &st);

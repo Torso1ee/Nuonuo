@@ -533,7 +533,8 @@ function DataSettings() {
     try {
       const data = JSON.parse(await file.text());
       const r = await api.post('/import/json', { data, replace });
-      toast(`导入完成：${r.directories} 个目录、${r.knowledge_points} 个知识点、${r.cards} 张卡片、${r.review_logs} 条复习记录`);
+      toast(`导入完成：${r.directories} 个目录、${r.knowledge_points} 个知识点、${r.cards} 张卡片、${r.relationships} 条关系、${r.review_logs} 条复习记录`);
+      if (r.unresolved?.length) toast(new Error(`${r.unresolved.length} 条关系找不到对应的知识点，未导入`));
     } catch (e) {
       toast(e instanceof SyntaxError ? new Error('文件不是有效的 JSON') : e);
     } finally {
@@ -546,7 +547,8 @@ function DataSettings() {
     try {
       const r = await api.post('/import/markdown', { files: await readFiles(files), default_directory: mdDir || undefined });
       const errs = r.results.filter((x) => x.status === 'error');
-      toast(`已导入 ${r.created} 个知识点${errs.length ? `，${errs.length} 个失败` : ''}`);
+      toast(`已导入 ${r.created} 个知识点${r.relationships ? `、${r.relationships} 条关系` : ''}${errs.length ? `，${errs.length} 个失败` : ''}`);
+      if (r.unresolved?.length) toast(new Error(`${r.unresolved.length} 条关系找不到对应的知识点，未导入`));
     } catch (e) {
       toast(e);
     } finally {

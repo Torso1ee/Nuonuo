@@ -211,7 +211,7 @@ export default function Today() {
 
 function CustomReview({ tags, onClose }) {
   const navigate = useNavigate();
-  const [f, setF] = useState({ directory_id: null, tag: '', mode: 'all', limit: 30 });
+  const [f, setF] = useState({ directory_id: null, tag: '', mode: 'all', limit: 30, include_sub: true });
   return (
     <Modal
       title="自定义复习"
@@ -232,8 +232,13 @@ function CustomReview({ tags, onClose }) {
           临时复习不受每日计划限制。评分同样会更新卡片的记忆状态（提前复习时，FSRS 会根据实际间隔合理调整）。
         </p>
         <div className="field">
-          <label>目录（含子目录）</label>
+          <label>目录</label>
           <DirSelect value={f.directory_id} onChange={(v) => setF({ ...f, directory_id: v })} placeholder="全部目录" />
+          {f.directory_id && (
+            <label className="check small">
+              <input type="checkbox" checked={f.include_sub} onChange={(e) => setF({ ...f, include_sub: e.target.checked })} /> 包含子目录
+            </label>
+          )}
         </div>
         <div className="field">
           <label>标签</label>

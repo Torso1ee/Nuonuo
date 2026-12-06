@@ -4,13 +4,14 @@
 use crate::auth::{self, Actor};
 use crate::review::Scope;
 use crate::util::*;
-use crate::{ai, backup, clients, db, directories, knowledge, review, scheduler, seed, settings, stats, templates};
+use crate::graph::{self, Origin};
+use crate::{ai, backup, clients, db, directories, knowledge, review, scheduler, seed, settings, stats, suggestions, templates};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, post};
 use axum::{Extension, Json, Router};
 use rusqlite::Connection;
 use rust_embed::RustEmbed;
@@ -53,6 +54,7 @@ pub fn build_state(data_dir: PathBuf, owner_token: Option<String>, desktop: Opti
     std::fs::create_dir_all(&upload_dir).map_err(|e| format!("无法创建数据目录 {}：{e}", data_dir.display()))?;
     let conn = db::open(&data_dir.join("knowledge.db")).map_err(|e| format!("无法打开数据库：{e}"))?;
     seed::seed_if_empty(&conn).map_err(|e| e.message)?;
+    graph::migrate_links(&conn).map_err(|e| e.message)?;
     if let Ok(n) = knowledge::repair_math(&conn) {
         if n > 0 {
             eprintln!("已修正 {n} 条记录中的数学公式分隔符");
@@ -85,11 +87,8 @@ fn qv(q: &Map<String, Value>, k: &str) -> Option<String> {
     q.get(k).and_then(|v| v.as_str()).map(|s| s.to_string()).filter(|s| !s.is_empty())
 }
 
-fn qid(q: &Map<String, Value>, k: &str) -> R<Option<i64>> {
-    match qv(q, k) {
-        None => Ok(None),
-        Some(s) => parse_id(&s).map(Some),
-    }
+fn is_false(v: &Value, k: &str) -> bool {
+    matches!(v.get(k), Some(Value::Bool(false))) || v.s(k) == "false"
 }
 
 fn scope_from(v: &Value) -> R<Scope> {
@@ -100,7 +99,7 @@ fn scope_from(v: &Value) -> R<Scope> {
             Some(x) => as_id(x).map(Some).ok_or_else(|| invalid(k, "必须是正整数")),
         }
     };
-    Ok(Scope { directory_id: id("directory_id")?, tag: v.opt_s("tag").filter(|t| !t.is_empty()), kp_id: id("kp_id")? })
+    Ok(Scope { directory_id: id("directory_id")?, exclude_sub: is_false(v, "include_sub"), tag: v.opt_s("tag").filter(|t| !t.is_empty()), kp_id: id("kp_id")?, kp_ids: None })
 }
 
 // ---------------------------------------------------------------- 认证与日志中间件
@@ -200,7 +199,23 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/knowledge/{id}/mastery", get(kp_mastery))
         .route("/knowledge/{id}/favorite", post(kp_favorite))
         .route("/knowledge/{id}/cards", post(card_add))
-        .route("/cards/{id}", patch(card_update).delete(card_delete))
+        .route("/cards/{id}", get(card_get).patch(card_update).delete(card_delete))
+        .route("/graph", get(graph_get))
+        .route("/graph/revision", get(graph_revision))
+        .route("/graph/stats", get(graph_stats))
+        .route("/graph/types", get(graph_types).post(graph_type_create))
+        .route("/graph/types/{key}", delete(graph_type_delete))
+        .route("/graph/neighbors/{id}", get(graph_neighbors))
+        .route("/graph/paths", get(graph_paths))
+        .route("/graph/prerequisites/{id}", get(graph_prerequisites))
+        .route("/graph/review-candidates", post(graph_review))
+        .route("/graph/relationships", get(rel_list).post(rel_create))
+        .route("/graph/relationships/batch", post(rel_batch))
+        .route("/graph/relationships/{id}", get(rel_get).patch(rel_update).delete(rel_delete))
+        .route("/graph/suggestions", get(sug_list))
+        .route("/graph/suggestions/generate", post(sug_generate))
+        .route("/graph/suggestions/review", post(sug_review_many))
+        .route("/graph/suggestions/{id}/review", post(sug_review))
         .route("/review/plan", get(review_plan))
         .route("/review/forecast", get(review_forecast))
         .route("/review/session", post(review_session))
@@ -399,7 +414,8 @@ async fn kp_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> R
     a.require("write")?;
     let v = body_json(&b)?;
     let c = st.conn();
-    let input = knowledge::parse_input(&c, &v, false)?;
+    let mut input = knowledge::parse_input(&c, &v, false)?;
+    input.origin = Origin::of(&a);
     let id = knowledge::create(&c, input)?;
     let mut kp = knowledge::get(&c, id, false)?;
     kp["similar"] = json!(knowledge::find_similar(&c, &kp.s("title"), &kp.s("content"), Some(id), 0.6, 3)?);
@@ -411,7 +427,7 @@ async fn kp_bulk(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> R<i
     let v = body_json(&b)?;
     let items = v["items"].as_array().filter(|x| !x.is_empty() && x.len() <= 500).ok_or_else(|| invalid("items", "需要 1-500 个知识点"))?;
     let c = st.conn();
-    Ok((StatusCode::CREATED, Json(knowledge::bulk_create(&c, items, v["skip_duplicates"].as_bool().unwrap_or(false))?)))
+    Ok((StatusCode::CREATED, Json(knowledge::bulk_create(&c, items, v["skip_duplicates"].as_bool().unwrap_or(false), &Origin::of(&a))?)))
 }
 
 async fn kp_similar(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
@@ -463,7 +479,8 @@ async fn kp_update(State(st): St, Extension(a): Extension<Actor>, Path(id): Path
     a.require("write")?;
     let v = body_json(&b)?;
     let c = st.conn();
-    let input = knowledge::parse_input(&c, &v, true)?;
+    let mut input = knowledge::parse_input(&c, &v, true)?;
+    input.origin = Origin::of(&a);
     Ok(Json(knowledge::update(&c, parse_id(&id)?, input)?))
 }
 
@@ -485,6 +502,11 @@ async fn card_add(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<
     Ok((StatusCode::CREATED, Json(knowledge::add_card(&st.conn(), parse_id(&id)?, &card)?)))
 }
 
+async fn card_get(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.require("read")?;
+    Ok(Json(knowledge::card_full(&st.conn(), parse_id(&id)?)?))
+}
+
 async fn card_update(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {
     a.require("write")?;
     let v = body_json(&b)?;
@@ -497,12 +519,131 @@ async fn card_delete(State(st): St, Extension(a): Extension<Actor>, Path(id): Pa
     Ok(Json(knowledge::delete_card(&st.conn(), parse_id(&id)?)?))
 }
 
+// ---------------------------------------------------------------- 知识图谱
+
+type Q = Query<Map<String, Value>>;
+
+async fn graph_get(State(st): St, Extension(a): Extension<Actor>, Query(q): Q) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::get_graph(&st.conn(), &Value::Object(q), now())?))
+}
+
+async fn graph_revision(State(st): St, Extension(a): Extension<Actor>) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::revision(&st.conn())?))
+}
+
+async fn graph_stats(State(st): St, Extension(a): Extension<Actor>) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::stats(&st.conn(), now())?))
+}
+
+async fn graph_types(State(st): St, Extension(a): Extension<Actor>) -> Res {
+    a.require("read")?;
+    Ok(Json(json!(graph::list_types(&st.conn())?)))
+}
+
+async fn graph_type_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(graph::create_type(&st.conn(), &body_json(&b)?, &a.name)?))
+}
+
+async fn graph_type_delete(State(st): St, Extension(a): Extension<Actor>, Path(key): Path<String>) -> Res {
+    a.require("delete")?;
+    Ok(Json(graph::delete_type(&st.conn(), &key, &a.name)?))
+}
+
+async fn graph_neighbors(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, Query(q): Q) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::neighbors(&st.conn(), parse_id(&id)?, &Value::Object(q), now())?))
+}
+
+async fn graph_paths(State(st): St, Extension(a): Extension<Actor>, Query(q): Q) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::find_paths(&st.conn(), &Value::Object(q))?))
+}
+
+async fn graph_prerequisites(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, Query(q): Q) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::prerequisite_chain(&st.conn(), parse_id(&id)?, &Value::Object(q), now())?))
+}
+
+async fn graph_review(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::review_candidates(&st.conn(), &body_json(&b)?, now())?))
+}
+
+async fn rel_list(State(st): St, Extension(a): Extension<Actor>, Query(q): Q) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::list_relations(&st.conn(), &Value::Object(q))?))
+}
+
+async fn rel_get(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.require("read")?;
+    Ok(Json(graph::get_relation(&st.conn(), parse_id(&id)?)?))
+}
+
+async fn rel_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> R<impl IntoResponse> {
+    a.require("write")?;
+    let r = graph::create(&st.conn(), &body_json(&b)?, &Origin::of(&a))?;
+    let new = ["created", "suggested"].contains(&r.s("status").as_str());
+    Ok((if new { StatusCode::CREATED } else { StatusCode::OK }, Json(r)))
+}
+
+async fn rel_batch(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(graph::batch_upsert(&st.conn(), &body_json(&b)?, &Origin::of(&a))?))
+}
+
+async fn rel_update(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(graph::update(&st.conn(), parse_id(&id)?, &body_json(&b)?, &a.name)?))
+}
+
+async fn rel_delete(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, Query(q): Q) -> Res {
+    a.require("delete")?;
+    Ok(Json(graph::delete(&st.conn(), parse_id(&id)?, &Value::Object(q), &a.name)?))
+}
+
+async fn sug_list(State(st): St, Extension(a): Extension<Actor>, Query(q): Q) -> Res {
+    a.require("read")?;
+    Ok(Json(suggestions::list(&st.conn(), &Value::Object(q))?))
+}
+
+/// 默认按规则匹配；use_ai=true 时调用设置中配置的 AI 服务（等待期间不占用数据库）
+async fn sug_generate(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("write")?;
+    let v = body_json(&b)?;
+    if !opt_bool(&v, "use_ai")?.unwrap_or(false) {
+        return Ok(Json(suggestions::by_rules(&st.conn(), &v, now())?));
+    }
+    let (s, types, ctx) = {
+        let c = st.conn();
+        (settings::get(&c)?, graph::list_types(&c)?, suggestions::ai_context(&c, &v, now())?)
+    };
+    let mut out = vec![];
+    for (kp, cands) in ctx.iter().filter(|x| !x.1.is_empty()) {
+        let reply = ai::suggest_relations(&s, kp, cands, &types).await?;
+        out.extend(suggestions::save_ai(&st.conn(), kp.i("id"), cands, &reply, &a.name)?);
+    }
+    Ok(Json(json!({ "method": "ai", "suggestions": out })))
+}
+
+async fn sug_review(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(suggestions::review(&st.conn(), parse_id(&id)?, &body_json(&b)?, &a.name)?))
+}
+
+async fn sug_review_many(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(suggestions::review_many(&st.conn(), &body_json(&b)?, &a.name)?))
+}
+
 // ---------------------------------------------------------------- 复习
 
 async fn review_plan(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
     a.require("read")?;
-    let scope = Scope { directory_id: qid(&q, "directory_id")?, tag: qv(&q, "tag"), kp_id: None };
-    Ok(Json(review::daily_plan(&st.conn(), &scope, true, now())?))
+    Ok(Json(review::daily_plan(&st.conn(), &scope_from(&Value::Object(q))?, true, now())?))
 }
 
 async fn review_forecast(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
@@ -771,7 +912,7 @@ async fn import_markdown(State(st): St, Extension(a): Extension<Actor>, b: Bytes
         .map(|f| (f.s("name"), f.s("content")))
         .collect();
     let dir = opt_string(&v, "default_directory", 500)?.filter(|d| !d.trim().is_empty());
-    Ok(Json(backup::import_markdown(&st.conn(), &files, dir.as_deref())?))
+    Ok(Json(backup::import_markdown(&st.conn(), &files, dir.as_deref(), &Origin::of(&a))?))
 }
 
 async fn backup_file(State(st): St, Extension(a): Extension<Actor>) -> Res {

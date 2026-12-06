@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, uploadImage, qs } from '../api.js';
+import { api, uploadImage } from '../api.js';
 import { useMeta, useToast, Icon, LevelPick, TagInput, DirSelect } from './ui.jsx';
 import Markdown from './Markdown.jsx';
 import { CardFields } from './CardEditor.jsx';
+import { RelationDrafts, RelationsSection } from './Relations.jsx';
 
-const FIELDS = ['content', 'formula', 'proof', 'examples', 'pitfalls'];
+const FIELDS = ['content', 'formula', 'proof', 'examples', 'pitfalls', 'notes'];
 const PLACEHOLDERS = {
   content: '支持 Markdown：**加粗**、列表、表格、代码块；数学公式：行内 $E(X)=np$，独立公式 $$\\sum_{i=1}^n x_i$$。可直接粘贴图片。',
   formula: '$$E(X)=\\frac{nM}{N}$$',
   proof: '写下证明或推导过程…',
   examples: '典型例题、例句或代码示例…',
   pitfalls: '- 常见错误一\n- 常见错误二',
+  notes: '自己的理解、联想或待解决的问题…',
 };
 
 function MdField({ label, value, onChange, placeholder, rows = 6, formula = false }) {
@@ -85,51 +87,6 @@ function MdField({ label, value, onChange, placeholder, rows = 6, formula = fals
   );
 }
 
-function LinkPicker({ value, onChange, selfId }) {
-  const [q, setQ] = useState('');
-  const [results, setResults] = useState([]);
-  useEffect(() => {
-    if (!q.trim()) return setResults([]);
-    const t = setTimeout(() => api.get(`/knowledge${qs({ q, limit: 8 })}`).then((r) => setResults(r.items.filter((k) => k.id !== selfId && !value.some((v) => v.id === k.id)))), 200);
-    return () => clearTimeout(t);
-  }, [q, selfId, value]);
-  return (
-    <div className="stack" style={{ gap: 6 }}>
-      <div className="row" style={{ gap: 4 }}>
-        {value.map((l) => (
-          <span key={l.id} className="tag">
-            <Icon name="link" size={11} /> {l.title}
-            <button type="button" onClick={() => onChange(value.filter((x) => x.id !== l.id))} aria-label="移除关联">
-              ×
-            </button>
-          </span>
-        ))}
-      </div>
-      <div style={{ position: 'relative' }}>
-        <input className="input" placeholder="搜索要关联的知识点…" value={q} onChange={(e) => setQ(e.target.value)} />
-        {results.length > 0 && (
-          <div className="card" style={{ position: 'absolute', zIndex: 10, left: 0, right: 0, top: 38, padding: 4, boxShadow: 'var(--shadow-lg)' }}>
-            {results.map((r) => (
-              <div
-                key={r.id}
-                className="kp-item"
-                style={{ padding: '6px 10px' }}
-                onClick={() => {
-                  onChange([...value, { id: r.id, title: r.title }]);
-                  setQ('');
-                }}
-              >
-                <div className="t">{r.title}</div>
-                <div className="p">{r.directory_path || '未归类'}</div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
 export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null, tags }) {
   const meta = useMeta();
   const toast = useToast();
@@ -142,11 +99,11 @@ export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null
     difficulty: initial?.difficulty || 3,
     importance: initial?.importance || 3,
     source: initial?.source || '',
-    links: initial?.links || [],
     ...Object.fromEntries(FIELDS.map((k) => [k, initial?.[k] || ''])),
   }));
   const [autoCards, setAutoCards] = useState(true);
   const [extraCards, setExtraCards] = useState([]);
+  const [relations, setRelations] = useState([]);
   const [similar, setSimilar] = useState([]);
   const [busy, setBusy] = useState(false);
   const set = (p) => setF((x) => ({ ...x, ...p }));
@@ -183,7 +140,7 @@ export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null
     e?.preventDefault();
     if (!f.title.trim()) return toast(new Error('请填写标题'));
     setBusy(true);
-    const body = { ...f, links: f.links.map((l) => l.id) };
+    const body = f;
     try {
       let id;
       if (isNew) {
@@ -191,6 +148,15 @@ export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null
         const r = await api.post('/knowledge', { ...body, auto_cards: autoCards, cards: autoCards && extraCards.length ? undefined : cards });
         id = r.id;
         if (autoCards && extraCards.length) for (const c of extraCards) await api.post(`/knowledge/${id}/cards`, c);
+        if (relations.length) {
+          // 知识点已创建，关系失败时只提示，不让用户重复保存
+          const list = relations.map((d) => ({ source_id: d.source.id || id, target_id: d.target.id || id, type: d.type, explanation: d.explanation, evidence: d.evidence }));
+          const failed = await api.post('/graph/relationships/batch', { relationships: list }).then(
+            (b) => b.results.filter((x) => x.status === 'error').map((x) => x.error),
+            (err) => [err.message],
+          );
+          if (failed.length) toast(new Error(`知识点已创建，但部分关系未能保存：${failed.join('；')}`));
+        }
       } else {
         id = (await api.patch(`/knowledge/${initial.id}`, body)).id;
       }
@@ -291,8 +257,17 @@ export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null
         ))}
 
         <div className="field">
-          <label>关联知识点（双向引用）</label>
-          <LinkPicker value={f.links} onChange={(v) => set({ links: v })} selfId={initial?.id} />
+          {isNew ? (
+            <>
+              <label>关联知识点</label>
+              <RelationDrafts value={relations} onChange={setRelations} title={f.title.trim()} />
+            </>
+          ) : (
+            <>
+              <RelationsSection id={initial.id} title={initial.title} />
+              <span className="hint">对关系的修改会立即保存</span>
+            </>
+          )}
         </div>
 
         {isNew && (
@@ -326,7 +301,7 @@ export default function KpEditor({ initial, onSaved, onCancel, defaultDir = null
                 <CardFields value={c} onChange={(v) => setExtraCards(extraCards.map((x, j) => (j === i ? v : x)))} kp={f} />
               </div>
             ))}
-            <button type="button" className="btn sm" style={{ marginTop: 12 }} onClick={() => setExtraCards([...extraCards, { type: 'qa', prompt: '', answer: '' }])}>
+            <button type="button" className="btn sm" style={{ marginTop: 12 }} onClick={() => setExtraCards([...extraCards, { type: 'qa', prompt: '', answer: '', hint: '' }])}>
               <Icon name="plus" size={13} /> 添加自定义卡片
             </button>
           </div>

@@ -150,6 +150,7 @@ fn kp_props() -> Value {
         "proof": { "type": "string", "description": "证明或推导过程；错题模板中为正确解答（Markdown，公式写在 $ 分隔符中）" },
         "examples": { "type": "string", "description": "典型例题 / 例句 / 代码示例" },
         "pitfalls": { "type": "string", "description": "易错点与注意事项" },
+        "notes": { "type": "string", "description": "个人笔记、补充说明" },
         "tags": { "type": "array", "items": { "type": "string" }, "description": "标签" },
         "difficulty": { "type": "integer", "minimum": 1, "maximum": 5, "description": "难度 1-5" },
         "importance": { "type": "integer", "minimum": 1, "maximum": 5, "description": "重要程度 1-5，越重要复习越频繁" },
@@ -163,7 +164,8 @@ fn card_schema() -> Value {
         "properties": {
             "type": { "type": "string", "enum": CARD_TYPES, "description": "qa 问答、cloze 填空（用 {{答案}} 标记挖空）、formula 公式回忆、proof 证明推导、mistake 错题、free 自由回忆、ai AI 测验" },
             "prompt": { "type": "string", "description": "问题（Markdown，公式写在 $...$ 或 $$...$$ 中），可用 {{kp.title}} 等占位符引用知识点字段" },
-            "answer": { "type": "string", "description": "答案（Markdown，公式写在 $...$ 或 $$...$$ 中），可用 {{kp.content}}、{{kp.formula}}、{{kp.proof}} 等占位符" }
+            "answer": { "type": "string", "description": "答案（Markdown，公式写在 $...$ 或 $$...$$ 中），可用 {{kp.content}}、{{kp.formula}}、{{kp.proof}} 等占位符" },
+            "hint": { "type": "string", "description": "可选提示，复习时由用户主动点开，不要直接包含答案" }
         },
         "required": ["type", "prompt"]
     })
@@ -176,17 +178,81 @@ fn with(mut base: Value, extra: Value) -> Value {
     base
 }
 
+/// 关系字段（创建、修改、批量、处理建议共用）
+fn rel_props() -> Value {
+    json!({
+        "source_id": { "type": "integer", "description": "源知识点 id" },
+        "target_id": { "type": "integer", "description": "目标知识点 id" },
+        "type": { "type": "string", "description": "关系类型，方向为 源 → 目标：prerequisite_of 源是目标的前置知识；derived_from 源由目标推导而来；generalizes 源是目标的推广；special_case_of 源是目标的特例；applies_to 源可应用于目标；example_of 源是目标的例子；part_of 源是目标的组成部分；contrasts_with 对比（对称）；related_to 一般联系（对称）；或自定义类型（见 list_relationship_types）。仅凭文字相似时只能用 related_to" },
+        "explanation": { "type": "string", "description": "说明为什么有此关系（Markdown，公式写在 $...$ 中）" },
+        "evidence": { "type": "string", "description": "支持该关系的来源，如教材章节或网址" },
+        "confidence": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "置信度" }
+    })
+}
+
+fn rel_create_props() -> Value {
+    with(rel_props(), json!({
+        "provenance": { "type": "string", "enum": ["manual", "ai"], "description": "manual：用户明确指定的关系；ai：由 AI 推断（默认）" },
+        "as_suggestion": { "type": "boolean", "description": "true 时只提出建议，等待用户在应用中确认。用户没有明确要求建立、或你不确定时请使用" }
+    }))
+}
+
+/// 图谱范围筛选
+fn scope_props() -> Value {
+    json!({
+        "directory_path": { "type": "string", "description": "限定目录（含子目录）" },
+        "tags": { "type": "array", "items": { "type": "string" }, "description": "同时具有这些标签" },
+        "types": { "type": "array", "items": { "type": "string" }, "description": "只考虑这些关系类型" },
+        "levels": { "type": "array", "items": { "type": "string", "enum": ["未学习", "薄弱", "一般", "良好", "牢固", "无卡片"] }, "description": "掌握等级" },
+        "review_status": { "type": "string", "enum": ["due", "new", "reviewed", "none"], "description": "due 有到期卡片、new 有未学卡片、reviewed 已复习过、none 无卡片" }
+    })
+}
+
+fn graph_tools() -> Vec<Value> {
+    let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
+    let int = |lo: i64, hi: i64, d: &str| json!({ "type": "integer", "minimum": lo, "maximum": hi, "description": d });
+    let id = |d: &str| json!({ "type": "integer", "description": d });
+    let dir = json!({ "type": "string", "enum": ["outgoing", "incoming", "both"], "description": "沿关系的方向；对称关系不受限制。默认 both" });
+    let types = scope_props()["types"].clone();
+    let cursor = int(0, i64::MAX, "上一页返回的 next_cursor");
+    let key = json!({ "type": "string", "description": "幂等键：重试同一请求时使用相同的值，不会重复执行" });
+    vec![
+        json!({ "name": "get_knowledge_graph", "title": "查看知识图谱", "description": "按目录、标签、关系类型等筛选，分页返回知识点（nodes）与它们之间的关系（edges）。只看某个知识点附近请用 get_knowledge_neighbors。", "inputSchema": obj(with(scope_props(), json!({ "cursor": cursor, "limit": int(1, 500, "每页知识点数量，默认 100") })), &[]) }),
+        json!({ "name": "get_knowledge_neighbors", "title": "查看相邻知识点", "description": "返回某个知识点周围的局部图谱。", "inputSchema": obj(json!({ "item_id": id("知识点 id"), "depth": int(1, 5, "层数，默认 1"), "types": types, "direction": dir, "limit": int(1, 500, "知识点数量上限，默认 100") }), &["item_id"]) }),
+        json!({ "name": "list_knowledge_relationships", "title": "列出关系", "description": "列出某个知识点的全部传入和传出关系，或按条件分页列出整个图谱的关系。", "inputSchema": obj(json!({ "item_id": id("知识点 id；不提供则列出全部"), "types": types, "direction": dir, "provenance": { "type": "string", "enum": ["manual", "ai", "rule"] }, "directory_path": { "type": "string" }, "cursor": cursor, "limit": int(1, 500, "默认 100") }), &[]) }),
+        json!({ "name": "get_knowledge_relationship", "title": "查看关系", "description": "返回一条关系的完整信息，包括修改和删除时需要的 version。", "inputSchema": obj(json!({ "relationship_id": id("关系 id") }), &["relationship_id"]) }),
+        json!({ "name": "create_knowledge_relationship", "title": "建立关系", "description": "在两个已有知识点之间建立类型化关系，可以跨目录。等价关系已存在时返回已有关系，不会覆盖。前置关系形成循环时会在 warnings 中报告。", "inputSchema": obj(with(rel_create_props(), json!({ "idempotency_key": key })), &["source_id", "target_id", "type"]) }),
+        json!({ "name": "update_knowledge_relationship", "title": "修改关系", "description": "修改关系的类型、方向或说明。需要提供当前 version，若期间被他人修改会返回冲突。", "inputSchema": obj(with(rel_props(), json!({ "relationship_id": id("关系 id"), "expected_version": id("读取时的 version") })), &["relationship_id", "expected_version"]) }),
+        json!({ "name": "delete_knowledge_relationship", "title": "删除关系", "description": "删除一条关系，不会影响两端的知识点和复习记录。需要令牌具有 delete 权限。删除前请先向用户确认。", "inputSchema": obj(json!({ "relationship_id": id("关系 id"), "expected_version": id("读取时的 version") }), &["relationship_id", "expected_version"]) }),
+        json!({ "name": "batch_upsert_knowledge_relationships", "title": "批量建立或修改关系", "description": "一次处理最多 500 条关系，逐条返回结果，单条失败不影响其他。带 id 和 expected_version 的条目为修改，其余为建立；等价关系已存在时保持不变。", "inputSchema": obj(json!({ "relationships": { "type": "array", "minItems": 1, "maxItems": 500, "items": obj(with(rel_create_props(), json!({ "id": id("修改已有关系时提供"), "expected_version": id("修改时提供") })), &[]) }, "idempotency_key": key }), &["relationships"]) }),
+        json!({ "name": "suggest_knowledge_relationships", "title": "发现可能的关系", "description": "根据正文提及、共同标签和文字相似度，为知识点找出可能相关的已有知识点，保存为待确认建议。结果只是线索（类型均为 related_to），请阅读内容判断真正的关系，再用 review_relationship_suggestion 修改、接受或拒绝。", "inputSchema": obj(json!({ "item_ids": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "integer" }, "description": "知识点 id" }, "directory_path": { "type": "string", "description": "候选知识点所在目录" }, "tags": { "type": "array", "items": { "type": "string" }, "description": "候选知识点的标签" }, "limit": int(1, 50, "每个知识点的建议数量，默认 10"), "min_confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "默认 0.3" } }), &["item_ids"]) }),
+        json!({ "name": "list_relationship_suggestions", "title": "列出关系建议", "description": "列出待确认（默认）、已接受或已拒绝的关系建议。", "inputSchema": obj(json!({ "item_id": id("限定知识点"), "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] }, "cursor": cursor, "limit": int(1, 500, "默认 100") }), &[]) }),
+        json!({ "name": "review_relationship_suggestion", "title": "处理关系建议", "description": "accept 接受（可同时修改类型、方向和说明），edit 只修改、仍等待确认，reject 拒绝。接受或拒绝前请征得用户同意。", "inputSchema": obj(with(rel_props(), json!({ "suggestion_id": id("建议 id"), "decision": { "type": "string", "enum": ["accept", "edit", "reject"] } })), &["suggestion_id", "decision"]) }),
+        json!({ "name": "find_knowledge_paths", "title": "查找关系路径", "description": "查找两个知识点之间的关系路径，由短到长。", "inputSchema": obj(json!({ "source_id": id("起点知识点 id"), "target_id": id("终点知识点 id"), "types": types, "directed": { "type": "boolean", "description": "true 时只沿关系方向前进；默认 false" }, "depth": int(1, 8, "最大长度，默认 4"), "limit": int(1, 50, "路径数量，默认 5") }), &["source_id", "target_id"]) }),
+        json!({ "name": "get_prerequisite_chain", "title": "查看前置知识链", "description": "返回学习某个知识点之前需要掌握的全部前置知识、建议学习顺序和各自的掌握情况。存在循环依赖时 suggested_order 为 null，并在 warnings 中说明。", "inputSchema": obj(json!({ "item_id": id("知识点 id"), "depth": int(1, 50, "默认 10"), "limit": int(1, 500, "默认 200") }), &["item_id"]) }),
+        json!({ "name": "get_graph_review_candidates", "title": "获取图谱复习卡片", "description": "按图谱范围获取去重后的复习卡片及到期状态：某个知识点、它的全部前置知识或相邻知识点，或按目录 / 标签筛选。用 submit_review 逐张提交评分。", "inputSchema": obj(with(scope_props(), json!({ "item_id": id("中心知识点 id；不提供则按筛选条件"), "scope": { "type": "string", "enum": ["item", "prerequisites", "neighborhood"], "description": "默认 neighborhood" }, "depth": int(1, 50, "层数；neighborhood 默认 1、最多 5，prerequisites 默认 10"), "direction": dir, "mode": { "type": "string", "enum": ["all", "due", "weak", "new"], "description": "默认 all" }, "order": { "type": "string", "enum": ["default", "prerequisite"], "description": "prerequisite：新卡片按前置顺序排列" }, "respect_limits": { "type": "boolean", "description": "遵守每日复习上限，默认 true" }, "limit": int(1, 500, "默认 50") })), &[]) }),
+        json!({ "name": "list_relationship_types", "title": "列出关系类型", "description": "返回内置与自定义关系类型的含义、是否对称和使用数量。", "inputSchema": obj(json!({}), &[]) }),
+        json!({ "name": "create_relationship_type", "title": "创建关系类型", "description": "内置类型都不合适时，创建自定义关系类型。", "inputSchema": obj(json!({ "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{1,39}$", "description": "标识，如 proved_by" }, "label": { "type": "string", "description": "显示名称，读作 源 <名称> 目标，如 证明于" }, "inverse_label": { "type": "string", "description": "反向名称，如 用于证明" }, "description": { "type": "string" }, "symmetric": { "type": "boolean", "description": "是否对称（不分方向）" } }), &["key", "label"]) }),
+    ]
+}
+
 fn tools() -> Value {
+    let mut all = base_tools();
+    all.as_array_mut().unwrap().extend(graph_tools());
+    all
+}
+
+fn base_tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
     json!([
         { "name": "list_directories", "title": "查看目录结构", "description": "获取知识库的多级目录树（含每个目录的 id 和知识点数量）。保存知识点前先调用此工具，选择最合适的已有目录。", "inputSchema": obj(json!({}), &[]) },
         { "name": "create_directory", "title": "创建目录", "description": "按路径创建目录（自动创建缺失的上级目录），如 \"数学/概率论/概率分布\"。", "inputSchema": obj(json!({ "path": { "type": "string", "description": "目录路径，用 / 分隔" } }), &["path"]) },
         { "name": "update_directory", "title": "修改目录", "description": "重命名目录或移动到新的上级目录。", "inputSchema": obj(json!({ "id": { "type": "integer", "description": "目录 id" }, "name": { "type": "string", "description": "新名称" }, "parent_id": { "type": ["integer", "null"], "description": "新的上级目录 id；null 表示移到顶层" } }), &["id"]) },
         { "name": "search_knowledge", "title": "搜索知识点", "description": "按关键词、目录或标签搜索知识点，返回标题、目录、标签和掌握度。", "inputSchema": obj(json!({ "query": { "type": "string", "description": "关键词，多个用空格分隔" }, "directory_path": { "type": "string", "description": "限定目录（含子目录）" }, "tag": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 } }), &[]) },
-        { "name": "get_knowledge_point", "title": "查看知识点", "description": "获取知识点的完整内容、复习卡片、记忆状态和关联知识点。", "inputSchema": obj(json!({ "id": { "type": "integer" } }), &["id"]) },
+        { "name": "get_knowledge_point", "title": "查看知识点", "description": "获取知识点的完整内容、复习卡片、记忆状态和图谱关系（relationships，含方向、类型与说明）。", "inputSchema": obj(json!({ "id": { "type": "integer" } }), &["id"]) },
         {
             "name": "create_knowledge_point", "title": "保存知识点",
-            "description": "把整理好的知识保存为一个知识点。会先检查是否已有相似知识点：若发现高度相似的，默认不创建并返回候选，此时可改用 update_knowledge_point 更新已有知识点，或设置 force=true 仍然创建。若不提供 cards，将按模板自动生成复习卡片。建议为每个独立的记忆点（如定义、期望、方差、适用条件、推导）各生成一张卡片。所有文本字段均为 Markdown，数学公式一律写在 $...$（行内）或 $$...$$（独立）中。",
+            "description": "把整理好的知识保存为一个知识点。会先检查是否已有相似知识点：若发现高度相似的，默认不创建并返回候选，此时可改用 update_knowledge_point 更新已有知识点，或设置 force=true 仍然创建。若不提供 cards，将按模板自动生成复习卡片。建议为每个独立的记忆点（如定义、期望、方差、适用条件、推导）各生成一张卡片。保存后可用 search_knowledge 查找相关的已有知识点，再用 create_knowledge_relationship 建立联系。所有文本字段均为 Markdown，数学公式一律写在 $...$（行内）或 $$...$$（独立）中。",
             "inputSchema": obj(with(kp_props(), json!({ "cards": { "type": "array", "items": card_schema(), "description": "复习卡片；每张卡片独立安排复习" }, "force": { "type": "boolean", "description": "即使存在相似知识点也创建" } })), &["title"])
         },
         {
@@ -195,6 +261,9 @@ fn tools() -> Value {
         },
         { "name": "update_knowledge_point", "title": "更新知识点", "description": "修改已有知识点的内容、目录、标签、难度等。只需提供要修改的字段。", "inputSchema": obj(with(kp_props(), json!({ "id": { "type": "integer" } })), &["id"]) },
         { "name": "add_review_card", "title": "添加复习卡片", "description": "为已有知识点增加一张复习卡片。", "inputSchema": obj(json!({ "knowledge_point_id": { "type": "integer" }, "card": card_schema() }), &["knowledge_point_id", "card"]) },
+        { "name": "get_review_card", "title": "查看复习卡片", "description": "返回一张卡片的问题、答案、提示和独立的记忆状态。", "inputSchema": obj(json!({ "card_id": { "type": "integer" } }), &["card_id"]) },
+        { "name": "update_review_card", "title": "修改复习卡片", "description": "修改卡片的类型、问题、答案或提示，或暂停 / 恢复复习。不影响记忆状态和其他卡片。", "inputSchema": obj(json!({ "card_id": { "type": "integer" }, "type": { "type": "string", "enum": CARD_TYPES }, "prompt": { "type": "string" }, "answer": { "type": "string" }, "hint": { "type": "string" }, "suspended": { "type": "boolean" } }), &["card_id"]) },
+        { "name": "delete_review_card", "title": "删除复习卡片", "description": "永久删除一张卡片及其复习记录。需要令牌具有 delete 权限。删除前请先向用户确认。", "inputSchema": obj(json!({ "card_id": { "type": "integer" } }), &["card_id"]) },
         { "name": "find_similar_knowledge", "title": "检测重复知识点", "description": "根据标题和内容查找相似或重复的知识点。", "inputSchema": obj(json!({ "title": { "type": "string" }, "content": { "type": "string" } }), &["title"]) },
         { "name": "get_mastery", "title": "查询掌握情况", "description": "提供 id 时返回该知识点的掌握度和每张卡片的记忆状态；不提供时返回整个知识库的学习概况和最容易遗忘的知识点。", "inputSchema": obj(json!({ "id": { "type": "integer" } }), &[]) },
         { "name": "get_daily_review", "title": "获取今日复习任务", "description": "获取今日复习计划。include_content=true 时附带每张卡片的问题和答案，可用于在对话中带用户复习（先只展示问题，用户作答后再给答案并请用户评分）。", "inputSchema": obj(json!({ "directory_path": { "type": "string" }, "limit": { "type": "integer", "minimum": 1, "maximum": 100 }, "include_content": { "type": "boolean" } }), &[]) },
@@ -226,10 +295,100 @@ fn pick(args: &Value, keys: &[&str]) -> Value {
     Value::Object(m)
 }
 
-const KP_KEYS: [&str; 12] = ["title", "directory_path", "template", "content", "formula", "proof", "examples", "pitfalls", "tags", "difficulty", "importance", "source"];
+const KP_KEYS: [&str; 13] = ["title", "directory_path", "template", "content", "formula", "proof", "examples", "pitfalls", "notes", "tags", "difficulty", "importance", "source"];
 
 fn id_arg(args: &Value, k: &str) -> Result<i64, String> {
     args[k].as_i64().ok_or_else(|| format!("缺少参数 {k}"))
+}
+
+/// 参数 → 查询字符串（数组用逗号连接）
+fn query(v: &Value) -> String {
+    let parts: Vec<String> = v
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| {
+            let s = match v {
+                Value::String(s) => s.clone(),
+                Value::Array(a) => a.iter().map(|x| x.as_str().map(|s| s.to_string()).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>().join(","),
+                other => other.to_string(),
+            };
+            format!("{k}={}", urlencode(&s))
+        })
+        .collect();
+    if parts.is_empty() { String::new() } else { format!("?{}", parts.join("&")) }
+}
+
+/// 精简图谱中的知识点，只保留 AI 需要的字段
+fn slim_nodes(mut r: Value) -> Value {
+    for n in r["nodes"].as_array_mut().into_iter().flatten() {
+        let m = &n["mastery"];
+        let mut x = json!({ "id": n["id"], "title": n["title"], "directory": n["directory_path"], "tags": n["tags"], "level": m["level"], "mastery": m["mastery"], "due_cards": m["due_cards"], "new_cards": m["new_cards"], "degree": n["degree"] });
+        if !n["depth"].is_null() {
+            x["depth"] = n["depth"].clone();
+        }
+        *n = x;
+    }
+    r
+}
+
+fn call_graph_tool(api: &Api, name: &str, args: &Value) -> Result<Value, String> {
+    // 目录路径 → directory_id；其余参数原样交给 REST 接口校验
+    let mut a = args.clone();
+    if let Some(m) = a.as_object_mut() {
+        m.retain(|_, v| !v.is_null());
+        if let Some(p) = m.remove("directory_path") {
+            m.insert("directory_id".into(), json!(api.resolve_dir(p.as_str().unwrap_or(""))?));
+        }
+    }
+    let mut take = |k: &str| -> Result<i64, String> {
+        let id = id_arg(&a, k)?;
+        a.as_object_mut().unwrap().remove(k);
+        Ok(id)
+    };
+    match name {
+        "get_knowledge_graph" => {
+            if a["limit"].is_null() {
+                a["limit"] = json!(100);
+            }
+            Ok(slim_nodes(api.call("GET", &format!("/graph{}", query(&a)), None)?))
+        }
+        "get_knowledge_neighbors" => {
+            let id = take("item_id")?;
+            Ok(slim_nodes(api.call("GET", &format!("/graph/neighbors/{id}{}", query(&a)), None)?))
+        }
+        "list_knowledge_relationships" => api.call("GET", &format!("/graph/relationships{}", query(&a)), None),
+        "get_knowledge_relationship" => api.call("GET", &format!("/graph/relationships/{}", take("relationship_id")?), None),
+        "create_knowledge_relationship" => api.call("POST", "/graph/relationships", Some(&a)),
+        "update_knowledge_relationship" => {
+            let id = take("relationship_id")?;
+            // confidence: null 表示清除，需要保留
+            if args.get("confidence").is_some_and(|c| c.is_null()) {
+                a["confidence"] = Value::Null;
+            }
+            api.call("PATCH", &format!("/graph/relationships/{id}"), Some(&a))
+        }
+        "delete_knowledge_relationship" => {
+            let id = take("relationship_id")?;
+            api.call("DELETE", &format!("/graph/relationships/{id}{}", query(&a)), None)
+        }
+        "batch_upsert_knowledge_relationships" => api.call("POST", "/graph/relationships/batch", Some(&a)),
+        "suggest_knowledge_relationships" => api.call("POST", "/graph/suggestions/generate", Some(&a)),
+        "list_relationship_suggestions" => api.call("GET", &format!("/graph/suggestions{}", query(&a)), None),
+        "review_relationship_suggestion" => {
+            let id = take("suggestion_id")?;
+            api.call("POST", &format!("/graph/suggestions/{id}/review"), Some(&a))
+        }
+        "find_knowledge_paths" => api.call("GET", &format!("/graph/paths{}", query(&a)), None),
+        "get_prerequisite_chain" => {
+            let id = take("item_id")?;
+            Ok(slim_nodes(api.call("GET", &format!("/graph/prerequisites/{id}{}", query(&a)), None)?))
+        }
+        "get_graph_review_candidates" => api.call("POST", "/graph/review-candidates", Some(&a)),
+        "list_relationship_types" => api.call("GET", "/graph/types", None),
+        "create_relationship_type" => api.call("POST", "/graph/types", Some(&a)),
+        _ => Err(format!("未知工具：{name}")),
+    }
 }
 
 fn call_tool(api: &Api, name: &str, args: &Value) -> Result<String, String> {
@@ -310,6 +469,9 @@ fn call_tool(api: &Api, name: &str, args: &Value) -> Result<String, String> {
             Ok(format!("已更新。\n\n{}", pretty(&json!({ "id": r["id"], "title": r["title"], "directory": r["directory_path"], "updated_at": r["updated_at"] }))))
         }
         "add_review_card" => Ok(pretty(&api.call("POST", &format!("/knowledge/{}/cards", id_arg(args, "knowledge_point_id")?), Some(&args["card"]))?)),
+        "get_review_card" => Ok(pretty(&api.call("GET", &format!("/cards/{}", id_arg(args, "card_id")?), None)?)),
+        "update_review_card" => Ok(pretty(&api.call("PATCH", &format!("/cards/{}", id_arg(args, "card_id")?), Some(&pick(args, &["type", "prompt", "answer", "hint", "suspended"])))?)),
+        "delete_review_card" => Ok(format!("已删除。\n\n{}", pretty(&api.call("DELETE", &format!("/cards/{}", id_arg(args, "card_id")?), None)?))),
         "find_similar_knowledge" => Ok(pretty(&api.call("POST", "/knowledge/similar", Some(&pick(args, &["title", "content"])))?)),
         "get_mastery" => {
             if let Some(id) = args["id"].as_i64() {
@@ -347,7 +509,7 @@ fn call_tool(api: &Api, name: &str, args: &Value) -> Result<String, String> {
             Ok(format!("已记录。\n\n{}", pretty(&json!({ "card_id": id, "rating": r["rating_label"], "next_review": r["state"]["due"], "retrievability": r["state"]["retrievability"] }))))
         }
         "delete_knowledge_point" => Ok(format!("已删除。\n\n{}", pretty(&api.call("DELETE", &format!("/knowledge/{}", id_arg(args, "id")?), None)?))),
-        _ => Err(format!("未知工具：{name}")),
+        _ => call_graph_tool(api, name, args).map(|v| pretty(&v)),
     }
 }
 

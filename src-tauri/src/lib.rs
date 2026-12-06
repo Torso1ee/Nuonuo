@@ -8,6 +8,7 @@ pub mod clients;
 pub mod db;
 pub mod directories;
 pub mod fsrs;
+pub mod graph;
 pub mod knowledge;
 pub mod math;
 pub mod mcp;
@@ -18,6 +19,7 @@ pub mod seed;
 pub mod server;
 pub mod settings;
 pub mod stats;
+pub mod suggestions;
 pub mod templates;
 pub mod util;
 
@@ -125,7 +127,7 @@ fn start_reminders(app: AppHandle, state: Arc<AppState>) {
                     return Ok(None);
                 }
                 settings::set_raw(&c, "last_reminder", &format!("\"{today}\""))?;
-                let plan = review::daily_plan(&c, &review::Scope { directory_id: None, tag: None, kp_id: None }, false, util::now())?;
+                let plan = review::daily_plan(&c, &review::Scope::default(), false, util::now())?;
                 let n = plan["counts"]["remaining"].as_i64().unwrap_or(0);
                 Ok((n > 0).then(|| format!("今天还有 {n} 张卡片待复习，预计 {} 分钟。", plan["estimated_minutes"])))
             })();

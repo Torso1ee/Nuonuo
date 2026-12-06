@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
-import { useLoad, ErrorBox, pct } from '../components/ui.jsx';
+import { useLoad, ErrorBox, MasteryPill, pct } from '../components/ui.jsx';
 import { ForecastChart, DailyBars, RetentionLine } from '../components/Charts.jsx';
 
 const LEVELS = ['未学习', '薄弱', '一般', '良好', '牢固'];
@@ -10,7 +10,7 @@ export default function Stats() {
   const d = useLoad(() => api.get('/stats/dashboard'), []);
   if (d.error) return <div className="page"><ErrorBox error={d.error} /></div>;
   if (!d.data) return <div className="page muted">加载中…</div>;
-  const { overview: o, history, forecast, directories, weak } = d.data;
+  const { overview: o, history, forecast, directories, weak, graph } = d.data;
   const last30 = history.slice(-30);
   const totalKp = Object.values(o.mastery_distribution).reduce((a, b) => a + b, 0);
   const week = history.slice(-7);
@@ -174,6 +174,107 @@ export default function Stats() {
           )}
         </div>
       </div>
+
+      <GraphStats g={graph} />
     </div>
+  );
+}
+
+function GraphStats({ g }) {
+  return (
+    <>
+      <div className="row-between" style={{ margin: '28px 0 12px' }}>
+        <h2>知识网络</h2>
+        <Link className="btn sm" to="/graph">
+          打开图谱
+        </Link>
+      </div>
+      {g.prerequisite_cycles.length > 0 && (
+        <div className="alert warn" style={{ marginBottom: 16 }}>
+          有 {g.prerequisite_cycles.length} 处前置关系形成循环，无法给出学习顺序。请在图谱中修改其中的关系。
+        </div>
+      )}
+      <div className="grid grid-4">
+        <div className="card stat">
+          <div className="k">已确认关系</div>
+          <div className="v">{g.relationships}</div>
+          <div className="d">{g.pending_suggestions} 条建议待确认</div>
+        </div>
+        <div className="card stat">
+          <div className="k">关联覆盖率</div>
+          <div className="v">{pct(g.coverage)}</div>
+          <div className="d">
+            {g.connected_items} 个知识点已有关联，{g.isolated_count} 个孤立
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-2" style={{ marginTop: 16 }}>
+        <div className="card">
+          <div className="card-head">
+            <h3>薄弱的前置知识</h3>
+            <span className="small faint">掌握不足，且是其他知识点的基础</span>
+          </div>
+          {g.weak_prerequisites.length ? (
+            <table className="table">
+              <tbody>
+                {g.weak_prerequisites.map((w) => (
+                  <tr key={w.id}>
+                    <td>
+                      <Link to={`/graph?center=${w.id}`}>{w.title}</Link>
+                      <div className="small faint">{w.dependents} 个知识点以它为基础</div>
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <MasteryPill m={w.mastery} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <div className="empty">暂无</div>
+          )}
+        </div>
+        <div className="card">
+          <div className="card-head">
+            <h3>孤立的知识点</h3>
+            <span className="small faint">还没有与其他知识点建立关系</span>
+          </div>
+          {g.isolated.length ? (
+            <div className="card-pad">
+              {g.isolated.slice(0, 10).map((k) => (
+                <div key={k.id}>
+                  <Link to={`/graph?center=${k.id}`}>{k.title}</Link>
+                </div>
+              ))}
+              {g.isolated_count > 10 && <div className="small faint">另有 {g.isolated_count - Math.min(10, g.isolated.length)} 个</div>}
+            </div>
+          ) : (
+            <div className="empty">没有孤立的知识点</div>
+          )}
+        </div>
+      </div>
+      {g.topics.length > 0 && (
+        <div className="card" style={{ marginTop: 16 }}>
+          <div className="card-head">
+            <h3>各主题掌握度</h3>
+            <span className="small faint">由关系相连的知识点为一个主题，以关联最多的知识点命名</span>
+          </div>
+          <div className="card-pad bar-list">
+            {g.topics.map((t) => (
+              <div className="bl" key={t.id} title={`${t.title}：${t.items} 个知识点，${t.due_items} 个有到期卡片`}>
+                <Link className="nm" to={`/graph?center=${t.id}&depth=3`}>
+                  {t.title}
+                  <span className="faint">（{t.items}）</span>
+                </Link>
+                <div className="track">
+                  <div className="fill" style={{ width: `${t.mastery * 100}%` }} />
+                </div>
+                <span className="val">{pct(t.mastery)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </>
   );
 }

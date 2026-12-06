@@ -2,6 +2,7 @@
 
 use crate::db::tx;
 use crate::directories::{self, path_map};
+use crate::graph::{self, Origin, RelInput};
 use crate::math::{normalize_delimiters, normalize_field};
 use crate::scheduler::{self, MemState, STATE_COLS, decorate, mastery_score, rating_label};
 use crate::settings;
@@ -40,13 +41,12 @@ pub fn tags_of(c: &Connection, kp_id: i64) -> R<Vec<String>> {
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-fn set_links(c: &Connection, kp_id: i64, ids: &[i64]) -> R<()> {
-    c.execute("DELETE FROM kp_links WHERE from_id = ?1", [kp_id])?;
+/// links 是建立"相关"关系的简便写法：只增加，不删除（删除关系需要 delete 权限，见 graph.rs）
+fn add_links(c: &Connection, kp_id: i64, ids: &[i64], origin: &Origin) -> R<()> {
     for to in ids.iter().collect::<HashSet<_>>() {
-        if *to == kp_id {
-            continue;
+        if *to != kp_id && !graph::pair_connected(c, kp_id, *to)? {
+            graph::create_raw(c, &RelInput::new(kp_id, *to, "related_to"), origin)?;
         }
-        c.execute("INSERT OR IGNORE INTO kp_links(from_id, to_id) SELECT ?1, id FROM knowledge_points WHERE id = ?2", params![kp_id, to])?;
     }
     Ok(())
 }
@@ -60,6 +60,7 @@ pub struct KpInput {
     pub links: Option<Vec<i64>>,
     pub cards: Option<Vec<CardInput>>,
     pub auto_cards: bool,
+    pub origin: Origin,
 }
 
 #[derive(Clone)]
@@ -67,6 +68,7 @@ pub struct CardInput {
     pub kind: String,
     pub prompt: String,
     pub answer: String,
+    pub hint: String,
 }
 
 fn str_array(v: &Value, k: &str, max_items: usize, max_len: usize) -> R<Option<Vec<String>>> {
@@ -103,10 +105,11 @@ pub fn parse_card(v: &Value, partial: bool) -> R<Option<CardInput>> {
     }
     let prompt = opt_string(v, "prompt", 50_000)?;
     let answer = opt_string(v, "answer", 50_000)?;
+    let hint = opt_string(v, "hint", 10_000)?;
     if partial && kind.is_none() && prompt.is_none() && answer.is_none() {
         return Ok(None);
     }
-    Ok(Some(CardInput { kind: kind.unwrap_or_else(|| "qa".into()), prompt: prompt.unwrap_or_default(), answer: answer.unwrap_or_default() }))
+    Ok(Some(CardInput { kind: kind.unwrap_or_else(|| "qa".into()), prompt: prompt.unwrap_or_default(), answer: answer.unwrap_or_default(), hint: hint.unwrap_or_default() }))
 }
 
 /// 解析并规范化知识点输入（partial=true 用于更新，只处理出现的字段）
@@ -206,8 +209,8 @@ fn add_card_raw(c: &Connection, kp_id: i64, card: &CardInput) -> R<i64> {
     let kind = if is_card_type(&card.kind) { card.kind.as_str() } else { "qa" };
     let max: f64 = c.query_row("SELECT COALESCE(MAX(sort_order), 0) FROM cards WHERE kp_id = ?1", [kp_id], |r| r.get(0))?;
     c.execute(
-        "INSERT INTO cards(kp_id, type, prompt, answer, sort_order) VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![kp_id, kind, normalize_delimiters(&card.prompt), normalize_delimiters(&card.answer), max + 1.0],
+        "INSERT INTO cards(kp_id, type, prompt, answer, hint, sort_order) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        params![kp_id, kind, normalize_delimiters(&card.prompt), normalize_delimiters(&card.answer), normalize_delimiters(&card.hint), max + 1.0],
     )?;
     let id = c.last_insert_rowid();
     scheduler::init_state(c, id)?;
@@ -223,13 +226,13 @@ pub fn create(c: &Connection, input: KpInput) -> R<i64> {
         )?;
         let id = c.last_insert_rowid();
         set_tags(c, id, input.tags.as_deref().unwrap_or(&[]))?;
-        set_links(c, id, input.links.as_deref().unwrap_or(&[]))?;
+        add_links(c, id, input.links.as_deref().unwrap_or(&[]), &input.origin)?;
         let cards = match &input.cards {
             Some(cs) if !cs.is_empty() => cs.clone(),
             _ if !input.auto_cards => vec![],
             _ => {
                 let kp: Value = Value::Object(input.cols.iter().map(|(k, v)| (k.to_string(), sql_to_json(v))).collect());
-                default_cards(&kp).into_iter().map(|(kind, prompt, answer)| CardInput { kind, prompt, answer }).collect()
+                default_cards(&kp).into_iter().map(|(kind, prompt, answer)| CardInput { kind, prompt, answer, hint: String::new() }).collect()
             }
         };
         for card in &cards {
@@ -254,18 +257,18 @@ pub fn update(c: &Connection, id: i64, input: KpInput) -> R<Value> {
         return Err(ApiError::not_found(format!("知识点不存在：{id}")));
     }
     tx(c, || {
-        if !input.cols.is_empty() {
-            let sets: Vec<String> = input.cols.iter().map(|(k, _)| format!("{k} = ?")).collect();
+        if !input.cols.is_empty() || input.tags.is_some() {
+            let sets: String = input.cols.iter().map(|(k, _)| format!("{k} = ?, ")).collect();
             let mut p: Vec<SqlValue> = input.cols.iter().map(|(_, v)| v.clone()).collect();
             p.push(SqlValue::Text(now_iso()));
             p.push(SqlValue::Integer(id));
-            c.execute(&format!("UPDATE knowledge_points SET {}, updated_at = ? WHERE id = ?", sets.join(", ")), params_from_iter(p))?;
+            c.execute(&format!("UPDATE knowledge_points SET {sets}updated_at = ? WHERE id = ?"), params_from_iter(p))?;
         }
         if let Some(t) = &input.tags {
             set_tags(c, id, t)?;
         }
         if let Some(l) = &input.links {
-            set_links(c, id, l)?;
+            add_links(c, id, l, &input.origin)?;
         }
         Ok(())
     })?;
@@ -273,11 +276,12 @@ pub fn update(c: &Connection, id: i64, input: KpInput) -> R<Value> {
 }
 
 pub fn delete(c: &Connection, id: i64) -> R<Value> {
+    let relations = query_i64(c, "SELECT COUNT(*) FROM kp_relations WHERE source_id = ?1 OR target_id = ?1", [id])?;
     if c.execute("DELETE FROM knowledge_points WHERE id = ?1", [id])? == 0 {
         return Err(ApiError::not_found(format!("知识点不存在：{id}")));
     }
     c.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM kp_tags)", [])?;
-    Ok(json!({ "deleted": id }))
+    Ok(json!({ "deleted": id, "relationships_removed": relations }))
 }
 
 pub fn move_many(c: &Connection, ids: &[i64], dir: Option<i64>) -> R<Value> {
@@ -309,21 +313,22 @@ pub fn render_card(card: &Value, kp: &Value) -> Value {
     let mut c = card.clone();
     c["prompt_rendered"] = json!(render(&card.s("prompt"), kp));
     c["answer_rendered"] = json!(render(&card.s("answer"), kp));
+    c["hint_rendered"] = json!(render(&card.s("hint"), kp));
     c
 }
 
 pub fn cards_of(c: &Connection, kp: &Value, at: DateTime<Utc>) -> R<Vec<Value>> {
     let st = settings::get(c)?;
     let mut stmt = c.prepare_cached(&format!(
-        "SELECT c.id, c.kp_id, c.type, c.prompt, c.answer, c.suspended, {STATE_COLS} FROM cards c LEFT JOIN card_states s ON s.card_id = c.id WHERE c.kp_id = ?1 ORDER BY c.sort_order, c.id"
+        "SELECT c.id, c.kp_id, c.type, c.prompt, c.answer, c.suspended, c.hint, {STATE_COLS} FROM cards c LEFT JOIN card_states s ON s.card_id = c.id WHERE c.kp_id = ?1 ORDER BY c.sort_order, c.id"
     ))?;
     let rows = stmt.query_map([kp.i("id")], |r| {
         let kind: String = r.get(2)?;
         let card = json!({
             "id": r.get::<_, i64>(0)?, "kp_id": r.get::<_, i64>(1)?, "type": kind, "type_label": card_type_name(&kind),
-            "prompt": r.get::<_, String>(3)?, "answer": r.get::<_, String>(4)?, "suspended": r.get::<_, i64>(5)? != 0,
+            "prompt": r.get::<_, String>(3)?, "answer": r.get::<_, String>(4)?, "suspended": r.get::<_, i64>(5)? != 0, "hint": r.get::<_, String>(6)?,
         });
-        let state = if r.get::<_, Option<i64>>(6)?.is_some() { Some(MemState::from_row(r, 6)?) } else { None };
+        let state = if r.get::<_, Option<i64>>(7)?.is_some() { Some(MemState::from_row(r, 7)?) } else { None };
         Ok((card, state))
     })?;
     let mut out = vec![];
@@ -364,10 +369,11 @@ pub fn update_card(c: &Connection, id: i64, v: &Value) -> R<Value> {
     }
     let prompt = opt_string(v, "prompt", 50_000)?.map(|s| normalize_delimiters(&s)).unwrap_or_else(|| cur.s("prompt"));
     let answer = opt_string(v, "answer", 50_000)?.map(|s| normalize_delimiters(&s)).unwrap_or_else(|| cur.s("answer"));
+    let hint = opt_string(v, "hint", 10_000)?.map(|s| normalize_delimiters(&s)).unwrap_or_else(|| cur.s("hint"));
     let suspended = opt_bool(v, "suspended")?.map(|b| b as i64).unwrap_or(cur.i("suspended"));
     c.execute(
-        "UPDATE cards SET type=?1, prompt=?2, answer=?3, suspended=?4, updated_at=?5 WHERE id=?6",
-        params![kind, prompt, answer, suspended, now_iso(), id],
+        "UPDATE cards SET type=?1, prompt=?2, answer=?3, suspended=?4, updated_at=?5, hint=?7 WHERE id=?6",
+        params![kind, prompt, answer, suspended, now_iso(), id, hint],
     )?;
     if opt_bool(v, "reset")?.unwrap_or(false) {
         scheduler::reset(c, id)?;
@@ -432,8 +438,10 @@ pub fn get(c: &Connection, id: i64, with_history: bool) -> R<Value> {
     kp["favorite"] = json!(kp.i("favorite") != 0);
     kp["directory_path"] = json!(paths.get(kp.opt_i("directory_id")));
     kp["tags"] = json!(tags_of(c, id)?);
-    kp["links"] = json!(query_json(c, "SELECT k.id, k.title FROM kp_links l JOIN knowledge_points k ON k.id = l.to_id WHERE l.from_id = ?1", [id])?);
-    kp["backlinks"] = json!(query_json(c, "SELECT k.id, k.title FROM kp_links l JOIN knowledge_points k ON k.id = l.from_id WHERE l.to_id = ?1", [id])?);
+    // links / backlinks 由图谱关系得出（不区分类型）；完整信息见 relationships
+    kp["links"] = json!(query_json(c, "SELECT DISTINCT k.id, k.title FROM kp_relations r JOIN knowledge_points k ON k.id = r.target_id WHERE r.source_id = ?1", [id])?);
+    kp["backlinks"] = json!(query_json(c, "SELECT DISTINCT k.id, k.title FROM kp_relations r JOIN knowledge_points k ON k.id = r.source_id WHERE r.target_id = ?1", [id])?);
+    kp["relationships"] = json!(graph::relations_of(c, id)?);
     kp["cards"] = json!(cards_of(c, &kp, at)?);
     kp["mastery"] = mastery_of(c, id, at)?;
     if with_history {
@@ -490,8 +498,8 @@ pub fn search(c: &Connection, q: &Map<String, Value>) -> R<Value> {
     }
     let terms: Vec<String> = qs("q").unwrap_or_default().split_whitespace().map(|s| s.to_string()).collect();
     for t in &terms {
-        where_.push("(k.title LIKE ? OR k.content LIKE ? OR k.formula LIKE ? OR k.proof LIKE ? OR k.examples LIKE ? OR k.pitfalls LIKE ? OR k.source LIKE ? OR k.id IN (SELECT kt.kp_id FROM kp_tags kt JOIN tags tg ON tg.id = kt.tag_id WHERE tg.name LIKE ?))".into());
-        for _ in 0..8 {
+        where_.push("(k.title LIKE ? OR k.content LIKE ? OR k.formula LIKE ? OR k.proof LIKE ? OR k.examples LIKE ? OR k.pitfalls LIKE ? OR k.notes LIKE ? OR k.source LIKE ? OR k.id IN (SELECT kt.kp_id FROM kp_tags kt JOIN tags tg ON tg.id = kt.tag_id WHERE tg.name LIKE ?))".into());
+        for _ in 0..9 {
             p.push(SqlValue::Text(format!("%{t}%")));
         }
     }
@@ -537,7 +545,7 @@ pub fn search(c: &Connection, q: &Map<String, Value>) -> R<Value> {
 
 // ---------------------------------------------------------------- 相似 / 重复检测
 
-fn bigrams(s: &str) -> HashSet<String> {
+pub fn bigrams(s: &str) -> HashSet<String> {
     let t: Vec<char> = s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
     let mut set = HashSet::new();
     if t.len() == 1 {
@@ -549,7 +557,7 @@ fn bigrams(s: &str) -> HashSet<String> {
     set
 }
 
-fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+pub fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -584,7 +592,7 @@ pub fn find_similar(c: &Connection, title: &str, content: &str, exclude: Option<
 }
 
 /// 批量创建（单个失败不影响其他）
-pub fn bulk_create(c: &Connection, items: &[Value], skip_duplicates: bool) -> R<Value> {
+pub fn bulk_create(c: &Connection, items: &[Value], skip_duplicates: bool, origin: &Origin) -> R<Value> {
     let mut results = vec![];
     for (i, item) in items.iter().enumerate() {
         let r = (|| -> R<Value> {
@@ -593,7 +601,8 @@ pub fn bulk_create(c: &Connection, items: &[Value], skip_duplicates: bool) -> R<
                     return Ok(json!({ "index": i, "status": "skipped", "reason": "疑似重复", "duplicate_of": dup }));
                 }
             }
-            let input = parse_input(c, item, false)?;
+            let mut input = parse_input(c, item, false)?;
+            input.origin = origin.clone();
             Ok(json!({ "index": i, "status": "created", "id": create(c, input)? }))
         })();
         results.push(r.unwrap_or_else(|e| json!({ "index": i, "status": "error", "error": e.message })));
@@ -605,7 +614,7 @@ pub fn bulk_create(c: &Connection, items: &[Value], skip_duplicates: bool) -> R<
 /// 启动时修复已保存的公式分隔符（幂等）
 pub fn repair_math(c: &Connection) -> R<usize> {
     let mut fixed = 0;
-    for k in query_json(c, "SELECT id, content, formula, proof, examples, pitfalls FROM knowledge_points", [])? {
+    for k in query_json(c, "SELECT id, content, formula, proof, examples, pitfalls, notes FROM knowledge_points", [])? {
         let changed: Vec<(&str, String)> = FIELD_KEYS.iter().filter_map(|f| {
             let old = k.s(f);
             let new = normalize_field(f, &old);

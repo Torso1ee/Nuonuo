@@ -6,9 +6,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub const SCOPES: &[(&str, &str)] = &[
-    ("read", "读取知识库、目录、掌握度和复习任务"),
-    ("write", "创建和修改知识点、目录，提交复习结果"),
-    ("delete", "删除知识点、目录和卡片"),
+    ("read", "读取知识库、目录、知识图谱、掌握度和复习任务"),
+    ("write", "创建和修改知识点、目录、关系，处理关系建议，提交复习结果"),
+    ("delete", "删除知识点、目录、卡片和关系"),
 ];
 
 pub fn scope_desc(s: &str) -> &'static str {

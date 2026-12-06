@@ -4,9 +4,10 @@ import { api } from '../api.js';
 import { useLoad, useMeta, useToast, useDialog, Icon, MasteryPill, Dots, ErrorBox, DirSelect, Modal, fmtDate, fmtRelative, pct } from './ui.jsx';
 import Markdown from './Markdown.jsx';
 import CardEditor from './CardEditor.jsx';
+import { RelationsSection } from './Relations.jsx';
 import { ForgettingCurves } from './Charts.jsx';
 
-const FIELDS = ['content', 'formula', 'proof', 'examples', 'pitfalls'];
+const FIELDS = ['content', 'formula', 'proof', 'examples', 'pitfalls', 'notes'];
 
 export default function KpView({ id, onChanged, onDeleted, onEdit }) {
   const meta = useMeta();
@@ -71,6 +72,9 @@ export default function KpView({ id, onChanged, onDeleted, onEdit }) {
           </button>
           <button className="btn" onClick={() => navigate(`/review?custom=1&kp_id=${id}&mode=all`)}>
             <Icon name="play" size={14} /> 复习
+          </button>
+          <button className="btn" onClick={() => navigate(`/graph?center=${id}`)}>
+            <Icon name="graph" size={14} /> 图谱
           </button>
           <button className="btn" onClick={() => onEdit(id)}>
             <Icon name="edit" size={14} /> 编辑
@@ -170,18 +174,9 @@ export default function KpView({ id, onChanged, onDeleted, onEdit }) {
         </div>
       </div>
 
-      {(k.links.length > 0 || k.backlinks.length > 0) && (
-        <div className="section grid grid-2">
-          <div>
-            <h3>关联知识点</h3>
-            {k.links.length ? k.links.map((l) => <div key={l.id}><Link to={`/kb/${l.id}`}>→ {l.title}</Link></div>) : <div className="faint small">无</div>}
-          </div>
-          <div>
-            <h3>被以下知识点引用</h3>
-            {k.backlinks.length ? k.backlinks.map((l) => <div key={l.id}><Link to={`/kb/${l.id}`}>← {l.title}</Link></div>) : <div className="faint small">无</div>}
-          </div>
-        </div>
-      )}
+      <div className="section">
+        <RelationsSection id={k.id} title={k.title} />
+      </div>
 
       {k.curves?.length > 0 && (
         <div className="section">

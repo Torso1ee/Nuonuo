@@ -5,7 +5,7 @@ import Markdown, { renderCloze } from './Markdown.jsx';
 
 const fill = (text, kp) => String(text || '').replace(/\{\{\s*kp\.(\w+)\s*\}\}/g, (_, f) => kp?.[f] ?? '');
 
-const PLACEHOLDER_HELP = '可用占位符引用知识点的最新内容：{{kp.title}} 标题、{{kp.content}} 内容、{{kp.formula}} 公式、{{kp.proof}} 证明、{{kp.examples}} 例题、{{kp.pitfalls}} 易错点。';
+const PLACEHOLDER_HELP = '可用占位符引用知识点的最新内容：{{kp.title}} 标题、{{kp.content}} 内容、{{kp.formula}} 公式、{{kp.proof}} 证明、{{kp.examples}} 例题、{{kp.pitfalls}} 易错点、{{kp.notes}} 笔记。';
 
 const TYPE_HINTS = {
   qa: '写一个具体的问题，答案尽量简短明确。',
@@ -55,6 +55,10 @@ export function CardFields({ value, onChange, kp }) {
           )}
         </div>
       )}
+      <div className="field">
+        <label>提示（可选）</label>
+        <textarea className="textarea" style={{ minHeight: 40 }} rows={1} value={value.hint || ''} onChange={(e) => set({ hint: e.target.value })} placeholder="复习时想不起来，可先查看提示再看答案" />
+      </div>
       <span className="hint">{PLACEHOLDER_HELP}</span>
     </div>
   );
@@ -62,7 +66,7 @@ export function CardFields({ value, onChange, kp }) {
 
 export default function CardEditor({ kp, card, onClose, onSaved }) {
   const toast = useToast();
-  const [v, setV] = useState(card ? { type: card.type, prompt: card.prompt, answer: card.answer } : { type: 'qa', prompt: '', answer: '' });
+  const [v, setV] = useState(card ? { type: card.type, prompt: card.prompt, answer: card.answer, hint: card.hint || '' } : { type: 'qa', prompt: '', answer: '', hint: '' });
   const [busy, setBusy] = useState(false);
   const save = async () => {
     setBusy(true);

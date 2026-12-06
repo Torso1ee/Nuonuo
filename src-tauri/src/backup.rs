@@ -2,6 +2,7 @@
 
 use crate::db::tx;
 use crate::directories::path_map;
+use crate::graph::{self, Origin, RelInput, Types};
 use crate::knowledge;
 use crate::settings;
 use crate::templates::{self, FIELD_KEYS};
@@ -9,7 +10,7 @@ use crate::util::*;
 use regex::Regex;
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -20,17 +21,13 @@ pub fn export_json(c: &Connection, include_reviews: bool, include_settings: bool
     for r in query_json(c, "SELECT kt.kp_id, t.name FROM kp_tags kt JOIN tags t ON t.id = kt.tag_id", [])? {
         tags.entry(r.i("kp_id")).or_default().push(r["name"].clone());
     }
-    let mut links: HashMap<i64, Vec<Value>> = HashMap::new();
-    for r in query_json(c, "SELECT from_id, to_id FROM kp_links", [])? {
-        links.entry(r.i("from_id")).or_default().push(r["to_id"].clone());
-    }
     let mut cards: HashMap<i64, Vec<Value>> = HashMap::new();
     for r in query_json(
         c,
         "SELECT c.*, s.due, s.stability, s.difficulty s_difficulty, s.elapsed_days, s.scheduled_days, s.learning_steps, s.reps, s.lapses, s.state, s.last_review FROM cards c LEFT JOIN card_states s ON s.card_id = c.id ORDER BY c.kp_id, c.sort_order, c.id",
         [],
     )? {
-        let mut card = json!({ "id": r["id"], "type": r["type"], "prompt": r["prompt"], "answer": r["answer"], "suspended": r.i("suspended") != 0, "created_at": r["created_at"] });
+        let mut card = json!({ "id": r["id"], "type": r["type"], "prompt": r["prompt"], "answer": r["answer"], "hint": r["hint"], "suspended": r.i("suspended") != 0, "created_at": r["created_at"] });
         if include_reviews {
             card["memory"] = json!({
                 "due": r["due"], "stability": r["stability"], "difficulty": r["s_difficulty"], "elapsed_days": r["elapsed_days"],
@@ -46,17 +43,22 @@ pub fn export_json(c: &Connection, include_reviews: bool, include_settings: bool
             let id = k.i("id");
             k["favorite"] = json!(k.i("favorite") != 0);
             k["tags"] = json!(tags.remove(&id).unwrap_or_default());
-            k["links"] = json!(links.remove(&id).unwrap_or_default());
             k["cards"] = json!(cards.remove(&id).unwrap_or_default());
             k
         })
         .collect();
     let mut out = json!({
         "format": FORMAT,
-        "version": 1,
+        "version": 2,
         "exported_at": now_iso(),
         "directories": query_json(c, "SELECT id, parent_id, name, sort_order FROM directories ORDER BY id", [])?,
         "knowledge_points": kps,
+        "relationship_types": query_json(c, "SELECT key, label, inverse_label, description, symmetric FROM relation_types ORDER BY created_at, key", [])?.into_iter().map(|mut t| {
+            t["symmetric"] = json!(t.i("symmetric") != 0);
+            t
+        }).collect::<Vec<_>>(),
+        "relationships": query_json(c, "SELECT * FROM kp_relations ORDER BY id", [])?,
+        "relationship_suggestions": query_json(c, "SELECT * FROM relation_suggestions ORDER BY id", [])?,
         "review_logs": if include_reviews { json!(query_json(c, "SELECT * FROM review_logs ORDER BY id", [])?) } else { json!([]) },
     });
     if include_settings {
@@ -77,15 +79,117 @@ fn opt_val(v: &Value) -> rusqlite::types::Value {
     }
 }
 
-/// 从 JSON 备份导入：replace=true 清空后完整恢复，否则合并（ID 重新分配）
+/// 完整恢复时保留原 ID（外部工具和图谱依赖稳定的 ID）；备份中 ID 缺失或重复时改为重新分配
+fn can_keep_ids<'a>(rows: impl Iterator<Item = &'a Value>) -> bool {
+    let mut seen = HashSet::new();
+    rows.into_iter().all(|r| r.i("id") > 0 && seen.insert(r.i("id")))
+}
+
+fn arr<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+    v[k].as_array().map(|a| a.as_slice()).unwrap_or(&[])
+}
+
+/// 恢复关系类型、关系与建议。端点缺失、类型未知等无效条目不会写入，而是在 unresolved 中报告
+fn import_graph(c: &Connection, data: &Value, kp_map: &HashMap<i64, i64>, keep: bool) -> R<(i64, i64, Vec<Value>)> {
+    let mut unresolved = vec![];
+    for t in arr(data, "relationship_types") {
+        // 已有同名类型时保留现有定义
+        if let Err(e) = graph::create_type(c, t, "import") {
+            if e.status != axum::http::StatusCode::CONFLICT {
+                unresolved.push(json!({ "relationship_type": t["key"], "reason": e.message }));
+            }
+        }
+    }
+    let types = Types::load(c)?;
+    let resolve = |r: &Value| -> Result<RelInput, String> {
+        let end = |k: &str| kp_map.get(&r.i(k)).copied().ok_or_else(|| format!("{k} 指向不存在的知识点 {}", r[k]));
+        let i = RelInput {
+            explanation: r.s("explanation"),
+            evidence: r.s("evidence"),
+            confidence: r["confidence"].as_f64().map(|x| x.clamp(0.0, 1.0)),
+            ..RelInput::new(end("source_id")?, end("target_id")?, &r.s("type"))
+        };
+        i.check(c, &types).map_err(|e| e.details.and_then(|d| d[0]["message"].as_str().map(|s| s.to_string())).unwrap_or(e.message))?;
+        Ok(i)
+    };
+    let provenance = |r: &Value, default: &str| Some(r.s("provenance")).filter(|p| ["manual", "ai", "rule"].contains(&p.as_str())).unwrap_or_else(|| default.into());
+    let by = |r: &Value| r.opt_s("created_by").unwrap_or_else(|| "import".into());
+    let report = |kind: &str, r: &Value, reason: String| json!({ kind: r["id"], "source_id": r["source_id"], "target_id": r["target_id"], "type": r["type"], "reason": reason });
+
+    let mut rel_map: HashMap<i64, i64> = HashMap::new();
+    let (mut n, mut ns) = (0, 0);
+    let rels = arr(data, "relationships");
+    let keep_rel = keep && can_keep_ids(rels.iter());
+    for r in rels {
+        let i = match resolve(r) {
+            Ok(i) => i,
+            Err(e) => {
+                unresolved.push(report("relationship", r, e));
+                continue;
+            }
+        };
+        if let Some(id) = graph::equivalent(c, "kp_relations", "", &i, &types)? {
+            rel_map.insert(r.i("id"), id);
+            continue;
+        }
+        let now = now_iso();
+        c.execute(
+            "INSERT INTO kp_relations(id, source_id, target_id, type, explanation, evidence, confidence, provenance, created_by, version, created_at, updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![keep_rel.then(|| r.i("id")), i.source_id, i.target_id, i.kind, i.explanation, i.evidence, i.confidence, provenance(r, "manual"), by(r), r.i("version").max(1), r.opt_s("created_at").unwrap_or_else(|| now.clone()), r.opt_s("updated_at").unwrap_or(now)],
+        )?;
+        rel_map.insert(r.i("id"), c.last_insert_rowid());
+        n += 1;
+    }
+    // 旧版备份：links 转换为"相关"关系
+    for k in arr(data, "knowledge_points") {
+        for to in arr(k, "links") {
+            let (a, b) = (kp_map.get(&k.i("id")), to.as_i64().and_then(|t| kp_map.get(&t)));
+            match (a, b) {
+                (Some(a), Some(b)) if a != b => {
+                    if !graph::pair_connected(c, *a, *b)? {
+                        graph::create_raw(c, &RelInput::new(*a, *b, "related_to"), &Origin { actor: "import".into(), provenance: "manual".into() })?;
+                        n += 1;
+                    }
+                }
+                _ => unresolved.push(json!({ "link": true, "source_id": k["id"], "target_id": to, "type": "related_to", "reason": "指向不存在的知识点或自身" })),
+            }
+        }
+    }
+    let sugs = arr(data, "relationship_suggestions");
+    let keep_sug = keep && can_keep_ids(sugs.iter());
+    for s in sugs {
+        let i = match resolve(s) {
+            Ok(i) => i,
+            Err(e) => {
+                unresolved.push(report("suggestion", s, e));
+                continue;
+            }
+        };
+        let status = Some(s.s("status")).filter(|x| ["pending", "accepted", "rejected"].contains(&x.as_str())).unwrap_or_else(|| "pending".into());
+        // 合并导入时，已确认或已有的建议不再重复
+        if status == "pending" && (graph::equivalent(c, "kp_relations", "", &i, &types)?.is_some() || graph::equivalent(c, "relation_suggestions", "AND status IN ('pending', 'rejected')", &i, &types)?.is_some()) {
+            continue;
+        }
+        let now = now_iso();
+        c.execute(
+            "INSERT INTO relation_suggestions(id, source_id, target_id, type, explanation, evidence, confidence, provenance, created_by, status, relation_id, reviewed_by, created_at, updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            params![keep_sug.then(|| s.i("id")), i.source_id, i.target_id, i.kind, i.explanation, i.evidence, i.confidence, provenance(s, "ai"), by(s), status, rel_map.get(&s.i("relation_id")), s.opt_s("reviewed_by"), s.opt_s("created_at").unwrap_or_else(|| now.clone()), s.opt_s("updated_at").unwrap_or(now)],
+        )?;
+        ns += 1;
+    }
+    Ok((n, ns, unresolved))
+}
+
+/// 从 JSON 备份导入：replace=true 清空后完整恢复（保留 ID），否则合并（ID 重新分配）
 pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
     if data["format"] != FORMAT {
         return Err(ApiError::bad("不是有效的知识库备份文件"));
     }
     let mut stats = (0, 0, 0, 0);
+    let mut graph_stats = (0, 0, vec![]);
     tx(c, || {
         if replace {
-            for t in ["review_logs", "card_states", "cards", "kp_links", "kp_tags", "tags", "knowledge_points", "directories"] {
+            for t in ["idempotency_keys", "relation_suggestions", "kp_relations", "relation_types", "review_logs", "card_states", "cards", "kp_links", "kp_tags", "tags", "knowledge_points", "directories"] {
                 c.execute(&format!("DELETE FROM {t}"), [])?;
             }
         }
@@ -93,6 +197,7 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
         let mut dir_map: HashMap<i64, i64> = HashMap::new();
         let mut pending: Vec<Value> = data["directories"].as_array().cloned().unwrap_or_default();
         let all_ids: std::collections::HashSet<i64> = pending.iter().map(|d| d.i("id")).collect();
+        let keep_dirs = replace && can_keep_ids(pending.iter());
         let mut guard = 0;
         while !pending.is_empty() && guard < 1_000_000 {
             guard += 1;
@@ -106,23 +211,26 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
                 }
                 _ => None,
             };
-            c.execute("INSERT INTO directories(name, parent_id, sort_order) VALUES(?1, ?2, ?3)", params![d.s("name"), new_parent, d.f("sort_order")])?;
+            c.execute("INSERT INTO directories(name, parent_id, sort_order, id) VALUES(?1, ?2, ?3, ?4)", params![d.s("name"), new_parent, d.f("sort_order"), keep_dirs.then(|| d.i("id"))])?;
             dir_map.insert(d.i("id"), c.last_insert_rowid());
             stats.0 += 1;
         }
         let mut kp_map: HashMap<i64, i64> = HashMap::new();
         let mut card_map: HashMap<i64, i64> = HashMap::new();
         let kps = data["knowledge_points"].as_array().cloned().unwrap_or_default();
+        let keep_kps = replace && can_keep_ids(kps.iter());
+        let keep_cards = replace && can_keep_ids(kps.iter().flat_map(|k| arr(k, "cards")));
         for k in &kps {
             let title = k.opt_s("title").filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "未命名".into());
             let dir = k.opt_i("directory_id").and_then(|d| dir_map.get(&d).copied());
             let now = now_iso();
             c.execute(
-                "INSERT INTO knowledge_points(directory_id, title, template, content, formula, proof, examples, pitfalls, source, difficulty, importance, favorite, sort_order, created_at, updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+                "INSERT INTO knowledge_points(directory_id, title, template, content, formula, proof, examples, pitfalls, source, difficulty, importance, favorite, sort_order, created_at, updated_at, notes, id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
                 params![
                     dir, title, templates::template(&k.s("template")).key, k.s("content"), k.s("formula"), k.s("proof"), k.s("examples"), k.s("pitfalls"), k.s("source"),
                     k.opt_i("difficulty").unwrap_or(3), k.opt_i("importance").unwrap_or(3), k["favorite"].as_bool().unwrap_or(false) as i64, k.f("sort_order"),
                     k.opt_s("created_at").unwrap_or_else(|| now.clone()), k.opt_s("updated_at").unwrap_or(now),
+                    k.s("notes"), keep_kps.then(|| k.i("id")),
                 ],
             )?;
             let id = c.last_insert_rowid();
@@ -136,8 +244,8 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
             }
             for card in k["cards"].as_array().cloned().unwrap_or_default() {
                 c.execute(
-                    "INSERT INTO cards(kp_id, type, prompt, answer, suspended, created_at) VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![id, card.opt_s("type").unwrap_or_else(|| "qa".into()), card.s("prompt"), card.s("answer"), card["suspended"].as_bool().unwrap_or(false) as i64, card.opt_s("created_at").unwrap_or_else(now_iso)],
+                    "INSERT INTO cards(kp_id, type, prompt, answer, suspended, created_at, hint, id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![id, card.opt_s("type").unwrap_or_else(|| "qa".into()), card.s("prompt"), card.s("answer"), card["suspended"].as_bool().unwrap_or(false) as i64, card.opt_s("created_at").unwrap_or_else(now_iso), card.s("hint"), keep_cards.then(|| card.i("id"))],
                 )?;
                 let cid = c.last_insert_rowid();
                 card_map.insert(card.i("id"), cid);
@@ -149,13 +257,7 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
                 stats.2 += 1;
             }
         }
-        for k in &kps {
-            for to in k["links"].as_array().cloned().unwrap_or_default() {
-                if let (Some(a), Some(b)) = (kp_map.get(&k.i("id")), to.as_i64().and_then(|t| kp_map.get(&t))) {
-                    c.execute("INSERT OR IGNORE INTO kp_links(from_id, to_id) VALUES(?1, ?2)", params![a, b])?;
-                }
-            }
-        }
+        graph_stats = import_graph(c, data, &kp_map, replace)?;
         for l in data["review_logs"].as_array().cloned().unwrap_or_default() {
             let Some(cid) = card_map.get(&l.i("card_id")) else { continue };
             c.execute(
@@ -175,7 +277,7 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
             settings::update(c, s)?;
         }
     }
-    Ok(json!({ "directories": stats.0, "knowledge_points": stats.1, "cards": stats.2, "review_logs": stats.3 }))
+    Ok(json!({ "directories": stats.0, "knowledge_points": stats.1, "cards": stats.2, "review_logs": stats.3, "relationships": graph_stats.0, "relationship_suggestions": graph_stats.1, "unresolved": graph_stats.2 }))
 }
 
 // ---------------------------------------------------------------- Markdown
@@ -183,6 +285,26 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
 fn yaml_str(s: &str) -> String {
     static NEED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[:#\[\]{},"'\n]|^\s|\s$"#).unwrap());
     if NEED.is_match(s) { serde_json::to_string(s).unwrap() } else { s.to_string() }
+}
+
+const RELATIONS_HEADING: &str = "关联知识点";
+
+/// 例：- 前置于（prerequisite_of）→ [[超几何分布]] (#12)：说明
+fn relation_line(r: &Value) -> String {
+    let out = r["source_id"] != r["other_id"];
+    let label = if out { r.s("type_label") } else { r.s("inverse_label") };
+    let note = r.s("explanation").split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("- {label}（{}）{} [[{}]] (#{}){}", r.s("type"), if out { "→" } else { "←" }, r.s("other_title"), r["other_id"], if note.is_empty() { String::new() } else { format!("：{note}") })
+}
+
+/// 解析 relation_line。"←" 的条目由对方的 "→" 条目表示，返回时忽略
+fn parse_relation(line: &str) -> Option<Option<Value>> {
+    static LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^- [^（]*（([a-z0-9_]+)）([→←]) \[\[(.+)\]\](?: \(#(\d+)\))?(?:：(.*))?$").unwrap());
+    let m = LINE.captures(line.trim_end())?;
+    if &m[2] == "←" {
+        return Some(None);
+    }
+    Some(Some(json!({ "type": m[1], "title": m[3], "ref": m.get(4).and_then(|x| x.as_str().parse::<i64>().ok()), "explanation": m.get(5).map(|x| x.as_str()).unwrap_or("") })))
 }
 
 pub fn export_markdown(c: &Connection) -> R<String> {
@@ -193,6 +315,7 @@ pub fn export_markdown(c: &Connection) -> R<String> {
         let tpl = templates::template(&k.s("template"));
         let mut lines = vec![
             "---".to_string(),
+            format!("id: {}", k.i("id")),
             format!("title: {}", yaml_str(&k.s("title"))),
             format!("directory: {}", yaml_str(&paths.get(k.opt_i("directory_id")).replace(" / ", "/"))),
             format!("template: {}", k.s("template")),
@@ -207,9 +330,15 @@ pub fn export_markdown(c: &Connection) -> R<String> {
         for (i, f) in FIELD_KEYS.iter().enumerate() {
             let v = k.s(f);
             if !v.trim().is_empty() {
-                let label = if tpl.labels[i].is_empty() { ["内容", "公式", "证明 / 推导", "例题", "易错点"][i] } else { tpl.labels[i] };
+                let label = if tpl.labels[i].is_empty() { ["内容", "公式", "证明 / 推导", "例题", "易错点", "笔记"][i] } else { tpl.labels[i] };
                 lines.extend([format!("## {label}"), String::new(), v.trim().to_string(), String::new()]);
             }
+        }
+        let rels = graph::relations_of(c, k.i("id"))?;
+        if !rels.is_empty() {
+            lines.extend([format!("## {RELATIONS_HEADING}"), String::new()]);
+            lines.extend(rels.iter().map(relation_line));
+            lines.push(String::new());
         }
         out.push(lines.join("\n"));
     }
@@ -244,6 +373,7 @@ fn heading_field(name: &str, tpl: &templates::Template) -> Option<&'static str> 
             (Regex::new(r"(?i)^(公式|核心公式|数学表达|音标.*|语法.*|涉及公式|formula)$").unwrap(), "formula"),
             (Regex::new(r"(?i)^(证明.*|推导|正确解答|原理|proof)$").unwrap(), "proof"),
             (Regex::new(r"(?i)^(例题|典型例题|例子.*|例句|代码示例|典型应用|我的错误答案|examples?)$").unwrap(), "examples"),
+            (Regex::new(r"(?i)^(笔记|notes?)$").unwrap(), "notes"),
             (Regex::new(r"(?i)^(易错点.*|常见误解|注意事项|易混词.*|常见坑|错误原因.*|使用条件.*|pitfalls?)$").unwrap(), "pitfalls"),
         ]
     });
@@ -256,7 +386,21 @@ fn body_to_fields(body: &str, tpl_key: &str) -> Map<String, Value> {
     let body = H1.replace(body, "");
     let mut buf: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut cur = "content";
+    let mut relations = vec![];
+    let mut in_relations = false;
     for line in body.lines() {
+        if line.starts_with("## ") {
+            in_relations = line[3..].trim() == RELATIONS_HEADING && body.lines().any(|l| parse_relation(l).is_some());
+            if in_relations {
+                continue;
+            }
+        }
+        if in_relations {
+            if let Some(r) = parse_relation(line) {
+                relations.extend(r);
+                continue;
+            }
+        }
         if let Some(name) = line.strip_prefix("## ") {
             if let Some(f) = heading_field(name.trim(), tpl) {
                 cur = f;
@@ -269,6 +413,9 @@ fn body_to_fields(body: &str, tpl_key: &str) -> Map<String, Value> {
     m.insert("content".into(), json!(""));
     for (k, v) in buf {
         m.insert(k.into(), json!(v.join("\n").trim()));
+    }
+    if !relations.is_empty() {
+        m.insert("relations".into(), json!(relations));
     }
     m
 }
@@ -294,6 +441,9 @@ pub fn parse_markdown(text: &str, filename: &str, default_dir: Option<&str>) -> 
             let mut item = body_to_fields(&text[*end..next], tpl);
             item.insert("title".into(), meta.get("title").cloned().unwrap_or(json!("未命名")));
             item.insert("template".into(), json!(tpl));
+            if let Some(id) = meta.get("id").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()) {
+                item.insert("ref".into(), json!(id));
+            }
             let dir = meta.get("directory").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()).or(default_dir.map(|s| s.to_string()));
             if let Some(d) = dir {
                 item.insert("directory_path".into(), json!(d));
@@ -337,12 +487,29 @@ pub fn parse_markdown(text: &str, filename: &str, default_dir: Option<&str>) -> 
     items
 }
 
-pub fn import_markdown(c: &Connection, files: &[(String, String)], default_dir: Option<&str>) -> R<Value> {
+/// 按标题查找唯一的知识点（同名多个时视为无法确定）
+fn unique_title(c: &Connection, title: &str) -> R<Option<i64>> {
+    let rows = query_json(c, "SELECT id FROM knowledge_points WHERE title = ?1 LIMIT 2", [title])?;
+    Ok(if rows.len() == 1 { Some(rows[0].i("id")) } else { None })
+}
+
+pub fn import_markdown(c: &Connection, files: &[(String, String)], default_dir: Option<&str>, origin: &Origin) -> R<Value> {
     let mut results = vec![];
+    // 导出文件中的 ID / 标题 → 新知识点 ID，用于恢复文件内的相互引用
+    let mut refs: HashMap<i64, (i64, String)> = HashMap::new();
+    let mut titles: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut relations: Vec<(i64, String, Value)> = vec![];
     for (name, content) in files {
         for item in parse_markdown(content, name, default_dir) {
             let title = item.s("title");
             let r = knowledge::parse_input(c, &item, false).and_then(|i| knowledge::create(c, i));
+            if let Ok(id) = &r {
+                if item.i("ref") > 0 {
+                    refs.insert(item.i("ref"), (*id, title.clone()));
+                }
+                titles.entry(title.clone()).or_default().push(*id);
+                relations.extend(arr(&item, "relations").iter().map(|x| (*id, title.clone(), x.clone())));
+            }
             results.push(match r {
                 Ok(id) => json!({ "title": title, "id": id, "status": "created" }),
                 Err(e) => json!({ "title": title, "status": "error", "error": e.message }),
@@ -350,7 +517,27 @@ pub fn import_markdown(c: &Connection, files: &[(String, String)], default_dir: 
         }
     }
     let created = results.iter().filter(|r| r["status"] == "created").count();
-    Ok(json!({ "created": created, "results": results }))
+    let mut unresolved = vec![];
+    let mut linked = 0;
+    for (from, from_title, r) in relations {
+        let name = r.s("title");
+        let by_ref = refs.get(&r.i("ref")).filter(|x| x.1 == name).map(|x| x.0);
+        let target = match (by_ref, titles.get(&name).map(|v| v.as_slice())) {
+            (Some(id), _) => Some(id),
+            (None, Some([id])) => Some(*id),
+            (None, Some(_)) => None,
+            (None, None) => unique_title(c, &name)?,
+        };
+        let res = match target {
+            None => Err("找不到唯一对应的知识点".to_string()),
+            Some(t) => graph::create(c, &json!({ "source_id": from, "target_id": t, "type": r["type"], "explanation": r["explanation"] }), origin).map_err(|e| e.message),
+        };
+        match res {
+            Ok(x) => linked += (x["status"] == "created") as i64,
+            Err(reason) => unresolved.push(json!({ "source": from_title, "target": name, "type": r["type"], "reason": reason })),
+        }
+    }
+    Ok(json!({ "created": created, "results": results, "relationships": linked, "unresolved": unresolved }))
 }
 
 pub fn export_review_csv(c: &Connection) -> R<String> {

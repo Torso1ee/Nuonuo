@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 
 // ---------- 全局元数据（模板、卡片类型等） ----------
@@ -52,13 +53,28 @@ export function useLoad(fn, deps = []) {
 }
 
 // ---------- 弹窗 ----------
+const openModals = []; // 叠放的弹窗，Esc 只关闭最上层
 export function Modal({ title, children, onClose, footer, wide }) {
+  const close = useRef(onClose);
   useEffect(() => {
-    const h = (e) => e.key === 'Escape' && onClose?.();
+    close.current = onClose;
+  });
+  useEffect(() => {
+    const me = {};
+    openModals.push(me);
+    const h = (e) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || openModals.at(-1) !== me) return;
+      e.preventDefault();
+      close.current?.();
+    };
     window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [onClose]);
-  return (
+    return () => {
+      openModals.splice(openModals.indexOf(me), 1);
+      window.removeEventListener('keydown', h);
+    };
+  }, []);
+  // 渲染到 body：在表单中打开弹窗时，弹窗里的按钮和回车不会提交外层表单
+  return createPortal(
     <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onClose?.()}>
       <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
@@ -70,7 +86,8 @@ export function Modal({ title, children, onClose, footer, wide }) {
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -130,7 +147,10 @@ const PATHS = {
   brain: 'M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18zM12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18z',
   chart: 'M3 3v18h18M7 15l4-4 3 3 5-6',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
+  graph: 'M5 8.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM19 11.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 20.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM7.5 6.5l9 2M5.8 8.4l2.4 7.2M17.2 10.8l-6.4 5.4',
   plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  fit: 'M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5',
   x: 'M18 6 6 18M6 6l12 12',
   edit: 'M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z',
   trash: 'M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6',

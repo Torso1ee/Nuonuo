@@ -29,7 +29,7 @@ pub fn is_card_type(k: &str) -> bool {
     CARD_TYPES.iter().any(|t| t.key == k)
 }
 
-pub const FIELD_KEYS: [&str; 5] = ["content", "formula", "proof", "examples", "pitfalls"];
+pub const FIELD_KEYS: [&str; 6] = ["content", "formula", "proof", "examples", "pitfalls", "notes"];
 
 pub struct CardTpl {
     pub kind: &'static str,
@@ -41,8 +41,8 @@ pub struct CardTpl {
 pub struct Template {
     pub key: &'static str,
     pub name: &'static str,
-    /// content, formula, proof, examples, pitfalls 的显示名称（空字符串表示该模板不使用此字段）
-    pub labels: [&'static str; 5],
+    /// content, formula, proof, examples, pitfalls, notes 的显示名称（空字符串表示该模板不使用此字段）
+    pub labels: [&'static str; 6],
     pub cards: &'static [CardTpl],
 }
 
@@ -54,13 +54,13 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         key: "general",
         name: "通用",
-        labels: ["详细说明", "公式", "证明 / 推导", "典型例题", "易错点与注意事项"],
+        labels: ["详细说明", "公式", "证明 / 推导", "典型例题", "易错点与注意事项", "笔记"],
         cards: &[c("free", "回忆「{{kp.title}}」的主要内容", "{{kp.content}}", None)],
     },
     Template {
         key: "concept",
         name: "概念",
-        labels: ["定义", "数学表达", "", "例子与反例", "常见误解"],
+        labels: ["定义", "数学表达", "", "例子与反例", "常见误解", "笔记"],
         cards: &[
             c("qa", "什么是「{{kp.title}}」？请给出定义。", "{{kp.content}}", None),
             c("qa", "「{{kp.title}}」有哪些常见误解？", "{{kp.pitfalls}}", Some("pitfalls")),
@@ -69,7 +69,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         key: "theorem",
         name: "数学定理",
-        labels: ["定理陈述（条件与结论）", "核心公式", "证明", "典型应用", "使用条件与易错点"],
+        labels: ["定理陈述（条件与结论）", "核心公式", "证明", "典型应用", "使用条件与易错点", "笔记"],
         cards: &[
             c("free", "陈述「{{kp.title}}」的条件与结论", "{{kp.content}}", None),
             c("proof", "证明「{{kp.title}}」\n\n{{kp.content}}", "{{kp.proof}}", Some("proof")),
@@ -79,7 +79,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         key: "formula",
         name: "公式",
-        labels: ["含义与适用条件", "公式", "推导", "典型例题", "易错点"],
+        labels: ["含义与适用条件", "公式", "推导", "典型例题", "易错点", "笔记"],
         cards: &[
             c("formula", "写出「{{kp.title}}」的公式", "{{kp.formula}}", Some("formula")),
             c("qa", "「{{kp.title}}」的适用条件是什么？", "{{kp.content}}", None),
@@ -89,7 +89,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         key: "vocabulary",
         name: "英语单词",
-        labels: ["释义", "音标 / 词形变化", "", "例句", "易混词与搭配"],
+        labels: ["释义", "音标 / 词形变化", "", "例句", "易混词与搭配", "笔记"],
         cards: &[
             c("qa", "**{{kp.title}}**\n\n这个单词是什么意思？", "{{kp.formula}}\n\n{{kp.content}}\n\n{{kp.examples}}", None),
             c("qa", "哪个单词的意思是：\n\n{{kp.content}}", "**{{kp.title}}**", None),
@@ -98,7 +98,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         key: "programming",
         name: "编程知识",
-        labels: ["说明", "语法 / 签名", "原理", "代码示例", "常见坑"],
+        labels: ["说明", "语法 / 签名", "原理", "代码示例", "常见坑", "笔记"],
         cards: &[
             c("qa", "解释「{{kp.title}}」", "{{kp.content}}", None),
             c("qa", "写出「{{kp.title}}」的用法示例", "{{kp.examples}}", Some("examples")),
@@ -107,7 +107,7 @@ pub const TEMPLATES: &[Template] = &[
     Template {
         key: "mistake",
         name: "错题",
-        labels: ["题目", "涉及公式", "正确解答", "我的错误答案", "错误原因与教训"],
+        labels: ["题目", "涉及公式", "正确解答", "我的错误答案", "错误原因与教训", "笔记"],
         cards: &[c("mistake", "{{kp.content}}", "{{kp.proof}}\n\n---\n\n**错误原因：** {{kp.pitfalls}}", None)],
     },
 ];

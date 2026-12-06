@@ -1,6 +1,7 @@
 //! 首次启动时创建示例目录与知识点
 
 use crate::directories;
+use crate::graph::{self, Origin, RelInput};
 use crate::knowledge;
 use crate::settings;
 use crate::util::{R, query_i64};
@@ -68,10 +69,38 @@ pub fn seed_if_empty(c: &Connection) -> R<()> {
             "pitfalls": "随机选择基准或三数取中可以避免最坏情况。"
         }),
     ];
+    let mut first = None;
     for s in &samples {
         let input = knowledge::parse_input(c, s, false)?;
-        knowledge::create(c, input)?;
+        let id = knowledge::create(c, input)?;
+        first.get_or_insert(id);
+    }
+    if let Some(hyper) = first {
+        seed_graph(c, hyper)?;
     }
     settings::set_raw(c, "seeded", "true")?;
+    Ok(())
+}
+
+/// 示例知识网络：以"超几何分布"（第一个示例知识点）为中心
+fn seed_graph(c: &Connection, hyper: i64) -> R<()> {
+    let mut ids = vec![hyper];
+    for (title, dir, content) in [
+        ("排列组合", "数学/概率论", "从 $n$ 个不同元素中取 $k$ 个的组合数为 $\\binom{n}{k}=\\frac{n!}{k!(n-k)!}$。"),
+        ("二项分布", "数学/概率论/概率分布", "$n$ 次独立重复试验中成功次数 $X\\sim B(n,p)$，$P(X=k)=\\binom{n}{k}p^k(1-p)^{n-k}$，$E(X)=np$，$D(X)=np(1-p)$。"),
+        ("不放回抽样", "数学/概率论", "每次抽取后不放回总体，各次抽取结果不独立。"),
+        ("和的方差公式", "数学/概率论/随机变量", "$$D\\Big(\\sum_i X_i\\Big)=\\sum_i D(X_i)+\\sum_{i\\neq j}\\operatorname{Cov}(X_i,X_j)$$"),
+    ] {
+        let input = knowledge::parse_input(c, &json!({ "title": title, "directory_path": dir, "content": content, "source": "示例知识点", "template": "concept" }), false)?;
+        ids.push(knowledge::create(c, input)?);
+    }
+    for (s, t, kind, why) in [
+        (1, 0, "prerequisite_of", "超几何分布的概率由组合数计算。"),
+        (2, 0, "contrasts_with", "二项分布为**有放回**（独立）抽样，超几何分布为**不放回**抽样。"),
+        (0, 3, "applies_to", "超几何分布描述不放回抽样中某类个体的数量。"),
+        (4, 0, "prerequisite_of", "把 $X$ 写成示性变量之和，用和的方差公式推导 $D(X)$。"),
+    ] {
+        graph::create_raw(c, &RelInput { explanation: why.into(), ..RelInput::new(ids[s], ids[t], kind) }, &Origin::default())?;
+    }
     Ok(())
 }

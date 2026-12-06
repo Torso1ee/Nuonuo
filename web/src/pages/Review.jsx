@@ -18,6 +18,7 @@ const KP_SECTIONS = [
   ['proof', '证明 / 推导'],
   ['examples', '例题'],
   ['pitfalls', '易错点'],
+  ['notes', '笔记'],
 ];
 
 export default function Review() {
@@ -31,6 +32,8 @@ export default function Review() {
   const [revealed, setRevealed] = useState(false);
   const [typed, setTyped] = useState('');
   const [showKp, setShowKp] = useState(false);
+  const [showHint, setShowHint] = useState(false);
+  const [notice, setNotice] = useState('');
   const [quiz, setQuiz] = useState(null); // { question, reference_answer, loading, evaluation, evaluating }
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -39,16 +42,34 @@ export default function Review() {
   const sessionStart = useRef(Date.now());
 
   const isCustom = params.get('custom') === '1';
+  const isGraph = params.get('graph') === '1';
   const scopeLabel = [params.get('tag') && `#${params.get('tag')}`].filter(Boolean).join(' ');
 
   // 载入队列
   useEffect(() => {
     const p = Object.fromEntries(params.entries());
-    const load = isCustom
-      ? api.post('/review/session', { directory_id: p.directory_id ? Number(p.directory_id) : undefined, tag: p.tag || undefined, kp_id: p.kp_id ? Number(p.kp_id) : undefined, mode: p.mode || 'all', limit: Number(p.limit) || 50 })
+    const load = isGraph
+      ? api
+          .post('/graph/review-candidates', {
+            item_id: Number(p.item_id),
+            scope: p.scope || 'item',
+            depth: Number(p.depth) || undefined,
+            types: p.types || undefined,
+            mode: p.mode || 'all',
+            order: p.order || 'default',
+            respect_limits: p.respect_limits !== 'false',
+            limit: Number(p.limit) || 50,
+          })
+          .then((r) => {
+            const left = r.total_candidates - r.cards.length;
+            setNotice([...r.warnings.map((w) => w.message), left > 0 && `另有 ${left} 张卡片因每日上限或数量限制未加入本次复习`].filter(Boolean).join('；'));
+            return r.cards;
+          })
+      : isCustom
+      ? api.post('/review/session', { directory_id: p.directory_id ? Number(p.directory_id) : undefined, tag: p.tag || undefined, kp_id: p.kp_id ? Number(p.kp_id) : undefined, mode: p.mode || 'all', limit: Number(p.limit) || 50, include_sub: p.include_sub !== 'false' })
       : api.get(`/review/plan?${new URLSearchParams({ ...(p.directory_id && { directory_id: p.directory_id }), ...(p.tag && { tag: p.tag }) })}`).then((r) => r.queue);
     load.then(setQueue, setError);
-  }, [params, isCustom]);
+  }, [params, isCustom, isGraph]);
 
   const current = queue?.[idx];
 
@@ -73,6 +94,7 @@ export default function Review() {
     setRevealed(false);
     setTyped('');
     setShowKp(false);
+    setShowHint(false);
     setQuiz(null);
     api.get(`/review/cards/${current.card_id}`).then((c) => {
       setCard(c);
@@ -146,7 +168,7 @@ export default function Review() {
     );
   if (!queue) return <div className="review-wrap muted">正在准备复习队列…</div>;
 
-  if (idx >= queue.length) return <Summary results={results} minutes={(Date.now() - sessionStart.current) / 60000} empty={!queue.length} onBack={() => navigate('/')} />;
+  if (idx >= queue.length) return <Summary results={results} minutes={(Date.now() - sessionStart.current) / 60000} empty={!queue.length} notice={notice} onBack={() => navigate('/')} />;
 
   const ratingSuggest = quiz?.evaluation?.suggested_rating;
   const isCloze = card?.type === 'cloze';
@@ -165,10 +187,16 @@ export default function Review() {
           <div style={{ width: `${(idx / queue.length) * 100}%` }} />
         </div>
         <span className="small muted" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-          {isCustom ? '自定义复习' : '今日复习'}
+          {isGraph ? '图谱专项复习' : isCustom ? '自定义复习' : '今日复习'}
           {scopeLabel && ` ${scopeLabel}`}：<b>{idx + 1}</b> / {queue.length}
         </span>
       </div>
+
+      {notice && (
+        <div className="alert info small" style={{ marginBottom: 12 }}>
+          {notice}
+        </div>
+      )}
 
       <div className="card review-card">
         {!card ? (
@@ -199,6 +227,21 @@ export default function Review() {
               <div className="review-prompt">
                 {card.type === 'ai' && !meta.ai.enabled && <div className="alert warn small" style={{ marginBottom: 10 }}>尚未配置 AI 服务，此卡片按自由回忆进行。可在"设置 → AI 服务"中配置。</div>}
                 <Markdown>{promptText || `回忆「${card.kp.title}」的内容`}</Markdown>
+              </div>
+            )}
+
+            {card.hint_rendered?.trim() && !usingQuiz && !revealed && (
+              <div style={{ marginTop: 14 }}>
+                {showHint ? (
+                  <>
+                    <div className="answer-label">提示</div>
+                    <Markdown>{card.hint_rendered}</Markdown>
+                  </>
+                ) : (
+                  <button className="btn sm" onClick={() => setShowHint(true)}>
+                    显示提示
+                  </button>
+                )}
               </div>
             )}
 
@@ -307,12 +350,13 @@ export default function Review() {
   );
 }
 
-function Summary({ results, minutes, empty, onBack }) {
+function Summary({ results, minutes, empty, notice, onBack }) {
   const counts = [1, 2, 3, 4].map((n) => results.filter((r) => r.rating === n).length);
   return (
     <div className="review-wrap">
       <div className="card card-pad" style={{ textAlign: 'center', padding: '40px 24px' }}>
         <h1>{empty ? '当前没有需要复习的卡片' : '本轮复习完成 🎉'}</h1>
+        {empty && notice && <p className="muted">{notice}</p>}
         {!empty && (
           <>
             <p className="muted">

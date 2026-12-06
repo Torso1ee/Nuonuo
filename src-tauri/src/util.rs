@@ -32,6 +32,9 @@ impl ApiError {
     pub fn unauthorized(m: impl Into<String>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, m)
     }
+    pub fn conflict(m: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, m)
+    }
     pub fn upstream(m: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, m)
     }

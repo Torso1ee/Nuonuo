@@ -1,4 +1,4 @@
-//! SQLite 数据库。表结构与旧版（Node.js）完全相同，可以直接沿用原来的 knowledge.db。
+//! SQLite 数据库。可以直接打开旧版（包括 Node.js 版）的 knowledge.db：缺少的表和列会在启动时补齐。
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -49,6 +49,64 @@ CREATE TABLE IF NOT EXISTS kp_links (
   from_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
   to_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
   PRIMARY KEY (from_id, to_id)
+);
+
+-- 知识图谱：自定义关系类型（内置类型定义在 graph.rs 中）
+CREATE TABLE IF NOT EXISTS relation_types (
+  key TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  inverse_label TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  symmetric INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+-- 已确认的关系。对称关系与互逆类型的去重由 graph.rs 统一处理
+CREATE TABLE IF NOT EXISTS kp_relations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  target_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  explanation TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '',
+  confidence REAL,
+  provenance TEXT NOT NULL DEFAULT 'manual',
+  created_by TEXT NOT NULL DEFAULT 'owner',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (source_id != target_id),
+  UNIQUE (source_id, target_id, type)
+);
+CREATE INDEX IF NOT EXISTS idx_rel_target ON kp_relations(target_id);
+-- 待确认的关系建议。被拒绝的建议会保留，避免重复提出
+CREATE TABLE IF NOT EXISTS relation_suggestions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  target_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  explanation TEXT NOT NULL DEFAULT '',
+  evidence TEXT NOT NULL DEFAULT '',
+  confidence REAL,
+  provenance TEXT NOT NULL DEFAULT 'ai',
+  created_by TEXT NOT NULL DEFAULT 'owner',
+  status TEXT NOT NULL DEFAULT 'pending',
+  relation_id INTEGER REFERENCES kp_relations(id) ON DELETE SET NULL,
+  reviewed_by TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (source_id != target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sug_source ON relation_suggestions(source_id);
+CREATE INDEX IF NOT EXISTS idx_sug_target ON relation_suggestions(target_id);
+CREATE INDEX IF NOT EXISTS idx_sug_status ON relation_suggestions(status);
+-- 幂等键：重试同一请求时返回第一次的结果
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  actor TEXT NOT NULL,
+  key TEXT NOT NULL,
+  request TEXT NOT NULL,
+  response TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (actor, key)
 );
 
 CREATE TABLE IF NOT EXISTS cards (
@@ -129,7 +187,18 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let c = Connection::open(path)?;
     c.busy_timeout(std::time::Duration::from_secs(5))?;
     c.execute_batch(SCHEMA)?;
+    add_column(&c, "knowledge_points", "notes", "TEXT NOT NULL DEFAULT ''")?;
+    add_column(&c, "cards", "hint", "TEXT NOT NULL DEFAULT ''")?;
     Ok(c)
+}
+
+/// 为旧数据库补充新增的列
+fn add_column(c: &Connection, table: &str, column: &str, def: &str) -> rusqlite::Result<()> {
+    let exists: bool = c.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)", [table, column], |r| r.get(0))?;
+    if !exists {
+        c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))?;
+    }
+    Ok(())
 }
 
 /// 在事务中执行

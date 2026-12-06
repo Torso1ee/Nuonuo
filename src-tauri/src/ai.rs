@@ -1,4 +1,4 @@
-//! AI 测验：可选功能，未配置时核心功能照常使用。
+//! AI 测验与关系发现：可选功能，未配置时核心功能照常使用。
 //! 支持 Anthropic Claude（Messages API）以及任何 OpenAI 兼容接口（DeepSeek、通义千问、Ollama 等）。
 
 use crate::settings::Settings;
@@ -128,6 +128,44 @@ pub async fn generate_quiz(s: &Settings, kp: &Value, focus: &str) -> R<Value> {
     let focus = if focus.is_empty() { String::new() } else { format!("\n出题侧重：{focus}") };
     let r = ask(s, &format!("根据下面的知识点出一道测验题，考察对核心内容的理解与回忆（不要直接照抄原文，可以变换角度或设计小题）。{focus}\n\n{}", kp_text(kp)), quiz_schema()).await?;
     Ok(json!({ "question": r.s("question"), "reference_answer": r.s("reference_answer") }))
+}
+
+fn relations_schema(types: &[Value]) -> Value {
+    let keys: Vec<&Value> = types.iter().map(|t| &t["key"]).collect();
+    json!({
+        "type": "object",
+        "properties": {
+            "relationships": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "candidate_id": { "type": "integer", "description": "候选知识点的 id" },
+                        "direction": { "type": "string", "enum": ["item_to_candidate", "candidate_to_item"], "description": "item_to_candidate：当前知识点为源，候选为目标；candidate_to_item 相反" },
+                        "type": { "type": "string", "enum": keys },
+                        "explanation": { "type": "string", "description": "一两句话说明依据（Markdown，公式用 $...$）" },
+                        "confidence": { "type": "number", "description": "0-1" }
+                    },
+                    "required": ["candidate_id", "direction", "type", "explanation", "confidence"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["relationships"],
+        "additionalProperties": false
+    })
+}
+
+/// 从候选中找出与知识点有实质联系的，返回 { relationships: [...] }（由调用方校验并存为待确认建议）
+pub async fn suggest_relations(s: &Settings, kp: &Value, candidates: &[Value], types: &[Value]) -> R<Value> {
+    let types_text: String = types.iter().map(|t| format!("- {}：{}\n", t.s("key"), if t.s("description").is_empty() { t.s("label") } else { t.s("description") })).collect();
+    let cands: String = candidates.iter().map(|c| format!("- id={} 《{}》：{}\n", c["id"], c.s("title"), c.s("summary").replace('\n', " "))).collect();
+    ask(
+        s,
+        &format!("为知识图谱找出当前知识点与候选知识点之间有实质意义的关系。只选择确有联系的候选，没有就返回空数组；文字相似不等于逻辑依赖，prerequisite_of 和 derived_from 必须有明确的数学或逻辑依据；每个候选最多一条关系。\n\n【关系类型（源 → 目标）】\n{types_text}\n【当前知识点】\n{}\n\n【候选知识点】\n{cands}", kp_text(kp)),
+        relations_schema(types),
+    )
+    .await
 }
 
 pub async fn evaluate(s: &Settings, kp: &Value, question: &str, reference: &str, answer: &str) -> R<Value> {
