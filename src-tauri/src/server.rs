@@ -643,7 +643,9 @@ async fn sug_review_many(State(st): St, Extension(a): Extension<Actor>, b: Bytes
 
 async fn review_plan(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
     a.require("read")?;
-    Ok(Json(review::daily_plan(&st.conn(), &scope_from(&Value::Object(q))?, true, now())?))
+    let q = Value::Object(q);
+    let extra = q["extra"] == "true";
+    Ok(Json(review::daily_plan(&st.conn(), &scope_from(&q)?, true, extra, now())?))
 }
 
 async fn review_forecast(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {

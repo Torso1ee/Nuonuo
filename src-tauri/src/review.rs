@@ -87,8 +87,12 @@ pub fn today_progress(c: &Connection, st: &Settings, at: DateTime<Utc>) -> R<Val
     Ok(json!({ "reviews": reviews, "cards": cards, "new_cards": new_cards.unwrap_or(0), "minutes": (ms as f64 / 600.0).round() / 100.0 }))
 }
 
-/// 生成今日复习计划：到期卡片按"遗忘风险 × 重要程度 × 逾期程度"排序；受每日上限约束，未完成的自动顺延
-pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTime<Utc>) -> R<Value> {
+/// 达到每日上限后继续复习时，每组的卡片数量
+const EXTRA_BATCH: i64 = 50;
+
+/// 生成今日复习计划：到期卡片按"遗忘风险 × 重要程度 × 逾期程度"排序；受每日上限约束，未完成的自动顺延。
+/// extra：计划完成或达到上限后继续复习，不受每日上限约束，每次一组
+pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, extra: bool, at: DateTime<Utc>) -> R<Value> {
     let st = settings::get(c)?;
     let (_, end) = st.bounds(at);
     let (w, p) = filter(c, scope)?;
@@ -111,6 +115,12 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
         .collect();
     due.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap());
 
+    let total_new: i64 = c.query_row(
+        &format!("SELECT COUNT(*) FROM cards c JOIN knowledge_points k ON k.id = c.kp_id JOIN card_states s ON s.card_id = c.id WHERE {w} AND s.state = 0"),
+        params_from_iter(p.clone()),
+        |r| r.get(0),
+    )?;
+
     // 考试模式：根据剩余天数提高新卡片配额
     let mut new_limit = (st.daily_new_limit - done_new).max(0);
     let mut exam = Value::Null;
@@ -118,11 +128,6 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
         let exam_t = Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap().with_timezone(&Utc);
         let days_left = (ms_between(at, exam_t) / DAY_MS).ceil() as i64;
         if days_left > 0 {
-            let total_new = c.query_row(
-                &format!("SELECT COUNT(*) FROM cards c JOIN knowledge_points k ON k.id = c.kp_id JOIN card_states s ON s.card_id = c.id WHERE {w} AND s.state = 0"),
-                params_from_iter(p.clone()),
-                |r| r.get::<_, i64>(0),
-            )?;
             let needed = (total_new as f64 / (days_left - 1).max(1) as f64).ceil() as i64;
             exam = json!({ "exam_date": st.exam_date, "days_left": days_left, "new_cards_remaining": total_new, "suggested_new_per_day": needed });
             if needed > st.daily_new_limit {
@@ -131,6 +136,10 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
         } else {
             exam = json!({ "exam_date": st.exam_date, "days_left": days_left, "passed": days_left < 0 });
         }
+    }
+
+    if extra {
+        new_limit = EXTRA_BATCH;
     }
 
     let new_rows = if new_limit > 0 {
@@ -144,7 +153,7 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
     let secs = avg_seconds(c)?;
     let by_time = ((st.daily_minutes as f64 * 60.0 - done_minutes * 60.0) / secs).floor() as i64;
     let by_count = st.daily_review_limit - done_reviews;
-    let capacity = by_count.min(by_time).max(0) as usize;
+    let capacity = if extra { EXTRA_BATCH } else { by_count.min(by_time).max(0) } as usize;
 
     let review_n = due.len().min(capacity);
     let new_n = new_rows.len().min(capacity.saturating_sub(review_n));
@@ -181,6 +190,7 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, at: DateTi
             "planned_review": review_n,
             "planned_new": new_n,
             "deferred": deferred,
+            "deferred_new": total_new - new_n as i64,
             "remaining": remaining,
         },
         "limits": { "daily_review_limit": st.daily_review_limit, "daily_new_limit": st.daily_new_limit, "daily_minutes": st.daily_minutes, "avg_seconds_per_card": secs.round(), "remaining_capacity": capacity, "remaining_new": new_limit },

@@ -163,7 +163,7 @@ Authorization: Bearer kb_xxxxxxxx
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/review/plan?directory_id=&tag=` | 今日计划（`include_sub=false` 时不含子目录）：`done`（今日已完成）、`counts`、`estimated_minutes`、`exam`、`queue`（按优先级排序的卡片） |
+| GET | `/review/plan?directory_id=&tag=` | 今日计划（`include_sub=false` 时不含子目录；`extra=true` 忽略每日上限，返回接下来的一组，最多 50 张）：`done`（今日已完成）、`counts`、`estimated_minutes`、`exam`、`queue`（按优先级排序的卡片） |
 | POST | `/review/session` | 自定义复习：`{ "directory_id"?, "include_sub"?, "tag"?, "kp_id"?, "mode": "all" \| "due" \| "weak" \| "new", "limit": 50 }` |
 | GET | `/review/cards/:id` | 复习用的卡片：`prompt_rendered`、`answer_rendered`、`hint_rendered`、知识点内容、记忆状态、四个评分的预计间隔 `preview` |
 | POST | `/review/cards/:id` | 提交评分：`{ "rating": 3, "duration_ms": 12000 }` |

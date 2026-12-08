@@ -67,7 +67,7 @@ export default function Review() {
           })
       : isCustom
       ? api.post('/review/session', { directory_id: p.directory_id ? Number(p.directory_id) : undefined, tag: p.tag || undefined, kp_id: p.kp_id ? Number(p.kp_id) : undefined, mode: p.mode || 'all', limit: Number(p.limit) || 50, include_sub: p.include_sub !== 'false' })
-      : api.get(`/review/plan?${new URLSearchParams({ ...(p.directory_id && { directory_id: p.directory_id }), ...(p.tag && { tag: p.tag }) })}`).then((r) => r.queue);
+      : api.get(`/review/plan?${new URLSearchParams({ ...(p.directory_id && { directory_id: p.directory_id }), ...(p.tag && { tag: p.tag }), ...(p.extra && { extra: 'true' }) })}`).then((r) => r.queue);
     load.then(setQueue, setError);
   }, [params, isCustom, isGraph]);
 
@@ -187,7 +187,7 @@ export default function Review() {
           <div style={{ width: `${(idx / queue.length) * 100}%` }} />
         </div>
         <span className="small muted" style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
-          {isGraph ? '图谱专项复习' : isCustom ? '自定义复习' : '今日复习'}
+          {isGraph ? '图谱专项复习' : isCustom ? '自定义复习' : params.get('extra') ? '继续复习' : '今日复习'}
           {scopeLabel && ` ${scopeLabel}`}：<b>{idx + 1}</b> / {queue.length}
         </span>
       </div>

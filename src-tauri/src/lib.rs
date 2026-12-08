@@ -127,7 +127,7 @@ fn start_reminders(app: AppHandle, state: Arc<AppState>) {
                     return Ok(None);
                 }
                 settings::set_raw(&c, "last_reminder", &format!("\"{today}\""))?;
-                let plan = review::daily_plan(&c, &review::Scope::default(), false, util::now())?;
+                let plan = review::daily_plan(&c, &review::Scope::default(), false, false, util::now())?;
                 let n = plan["counts"]["remaining"].as_i64().unwrap_or(0);
                 Ok((n > 0).then(|| format!("今天还有 {n} 张卡片待复习，预计 {} 分钟。", plan["estimated_minutes"])))
             })();

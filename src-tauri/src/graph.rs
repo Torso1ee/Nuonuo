@@ -990,7 +990,7 @@ pub fn review_candidates(c: &Connection, v: &Value, at: DateTime<Utc>) -> R<Valu
         }
     }
     if flag(v, "respect_limits", true) {
-        let l = review::daily_plan(c, &Scope::default(), false, at)?["limits"].clone();
+        let l = review::daily_plan(c, &Scope::default(), false, false, at)?["limits"].clone();
         let mut new_left = l.i("remaining_new");
         cards.retain(|x| {
             if x["kind"] != "new" {

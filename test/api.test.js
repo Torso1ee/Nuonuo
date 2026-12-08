@@ -65,6 +65,18 @@ test('每日计划、复习与调度', async () => {
   assert.equal(plan2.body.done.reviews, 1);
 });
 
+test('达到每日上限后仍可继续复习', async () => {
+  const before = (await owner('/settings')).body;
+  await owner('/settings', { method: 'PATCH', body: JSON.stringify({ daily_review_limit: 1 }) });
+  const plan = (await owner('/review/plan')).body;
+  assert.equal(plan.counts.remaining, 0);
+  const left = plan.counts.deferred + plan.counts.deferred_new;
+  assert.ok(left > 0, '应说明还有多少卡片');
+  const extra = (await owner('/review/plan?extra=true')).body;
+  assert.equal(extra.queue.length, Math.min(left, 50));
+  await owner('/settings', { method: 'PATCH', body: JSON.stringify({ daily_review_limit: before.daily_review_limit }) });
+});
+
 test('令牌权限、按路径创建目录、重复检测与操作日志', async () => {
   const t = await owner('/tokens', { method: 'POST', body: JSON.stringify({ name: 'AI 助手', scopes: ['read', 'write'] }) });
   const tok = t.body.token;

@@ -50,7 +50,7 @@ pub fn overview(c: &Connection, at: DateTime<Utc>) -> R<Value> {
             mastered += 1;
         }
     }
-    let plan = review::daily_plan(c, &Scope::default(), false, at)?;
+    let plan = review::daily_plan(c, &Scope::default(), false, false, at)?;
     let (_, end) = st.bounds(at);
     Ok(json!({
         "knowledge_points": kps,

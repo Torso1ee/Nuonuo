@@ -16,6 +16,8 @@ export default function Today() {
   const now = new Date();
   const p = plan.data;
   const [forecast, weak, tags, overview] = side.data || [];
+  // 计划内已没有卡片，但还有到期或未学的卡片可以继续
+  const more = p && !p.counts.remaining ? p.counts.deferred + p.counts.deferred_new : 0;
   const total = p ? p.done.reviews + p.counts.remaining : 0;
 
   return (
@@ -91,7 +93,15 @@ export default function Today() {
                   今日已学 <b>{p.done.minutes}</b> 分钟
                 </span>
               </div>
-              {p.counts.deferred > 0 && (
+              {more > 0 && (
+                <p className="small muted" style={{ marginBottom: 0 }}>
+                  {p.limits.remaining_capacity === 0
+                    ? `已达到每日上限（${p.limits.daily_review_limit} 张 / ${p.limits.daily_minutes} 分钟），`
+                    : '今日计划已完成，'}
+                  还有 {[p.counts.deferred && `${p.counts.deferred} 张到期卡片`, p.counts.deferred_new && `${p.counts.deferred_new} 张新卡片`].filter(Boolean).join('、')}，可以继续复习。
+                </p>
+              )}
+              {!more && p.counts.deferred > 0 && (
                 <p className="small muted" style={{ marginBottom: 0 }}>
                   受每日上限（{p.limits.daily_review_limit} 张 / {p.limits.daily_minutes} 分钟）限制，另有 {p.counts.deferred} 张到期卡片顺延到之后，优先安排最容易遗忘的卡片。
                 </p>
@@ -100,8 +110,8 @@ export default function Today() {
           )}
         </div>
         <div className="stack" style={{ alignItems: 'stretch', minWidth: 180 }}>
-          <button className="btn primary lg" disabled={!p?.counts.remaining} onClick={() => navigate(`/review${qs(scope)}`)}>
-            <Icon name="play" /> {p?.counts.remaining ? '开始复习' : '今日已完成'}
+          <button className="btn primary lg" disabled={!p?.counts.remaining && !more} onClick={() => navigate(`/review${qs({ ...scope, extra: more ? 1 : null })}`)}>
+            <Icon name="play" /> {more ? '继续复习' : !p || p.counts.remaining ? '开始复习' : '今日已完成'}
           </button>
           {p && !p.counts.remaining && (
             <button className="btn" onClick={() => navigate(`/review${qs({ ...scope, custom: 1, mode: 'weak', limit: 20 })}`)}>
