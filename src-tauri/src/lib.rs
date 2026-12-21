@@ -13,6 +13,7 @@ pub mod knowledge;
 pub mod math;
 pub mod mcp;
 pub mod paths;
+pub mod questions;
 pub mod review;
 pub mod scheduler;
 pub mod seed;

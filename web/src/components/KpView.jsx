@@ -14,6 +14,7 @@ export default function KpView({ id, onChanged, onDeleted, onEdit }) {
   const toast = useToast();
   const dialog = useDialog();
   const navigate = useNavigate();
+  const questions = useLoad(() => api.get(`/questions?kp_id=${id}&limit=5`), [id]);
   const kp = useLoad(() => api.get(`/knowledge/${id}`), [id]);
   const [cardEdit, setCardEdit] = useState(null); // card | 'new'
   const [moving, setMoving] = useState(false);
@@ -174,6 +175,14 @@ export default function KpView({ id, onChanged, onDeleted, onEdit }) {
         </div>
       </div>
 
+      <div className="section">
+        <div className="row-between">
+          <h3>关联题目 · {questions.data?.total ?? '…'}</h3>
+          <Link to={`/questions?kp_id=${k.id}`}>查看全部或录题 →</Link>
+        </div>
+        <ErrorBox error={questions.error} />
+        {questions.data?.items.map((q) => <p key={q.id}><Link to={`/questions/${q.id}?kp_id=${k.id}`}>{q.title}</Link></p>)}
+      </div>
       <div className="section">
         <RelationsSection id={k.id} title={k.title} />
       </div>

@@ -9,6 +9,7 @@ const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 export default function Today() {
   const navigate = useNavigate();
   const [scope, setScope] = useState({ directory_id: null, tag: '' });
+  const due = useLoad(() => api.get('/questions?status=due&limit=1'), []);
   const plan = useLoad(() => api.get(`/review/plan${qs(scope)}`), [scope.directory_id, scope.tag]);
   const side = useLoad(() => Promise.all([api.get('/review/forecast?days=14'), api.get('/stats/weak?limit=8'), api.get('/tags'), api.get('/stats/overview')]), []);
   const [custom, setCustom] = useState(false);
@@ -40,6 +41,12 @@ export default function Today() {
       </div>
 
       <ErrorBox error={plan.error} />
+      {due.data?.total > 0 && (
+        <div className="card card-pad row-between" style={{ marginBottom: 16 }}>
+          <strong>到期错题 · {due.data.total} 道</strong>
+          <Link className="btn primary" to="/questions?status=due">开始重做</Link>
+        </div>
+      )}
 
       {p?.exam && !p.exam.passed && (
         <div className="alert info" style={{ marginBottom: 16 }}>

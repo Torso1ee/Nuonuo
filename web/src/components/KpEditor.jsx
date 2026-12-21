@@ -16,7 +16,7 @@ const PLACEHOLDERS = {
   notes: '自己的理解、联想或待解决的问题…',
 };
 
-function MdField({ label, value, onChange, placeholder, rows = 6, formula = false }) {
+export function MdField({ label, value, onChange, placeholder, rows = 6, formula = false }) {
   const [mode, setMode] = useState('split'); // split | edit
   const ref = useRef(null);
   const toast = useToast();

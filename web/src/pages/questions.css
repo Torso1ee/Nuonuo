@@ -1,0 +1,25 @@
+.questions { max-width: 1040px; overflow-wrap: anywhere; }
+.questions .q-tabs { gap: 4px; margin-bottom: 16px; }
+.q-tabs button {
+  padding: 7px 14px; border-radius: 8px; cursor: pointer; font: inherit;
+  color: var(--text-2); background: transparent; border: 0;
+}
+.q-tabs button:hover, .q-item:hover { background: var(--surface-2); }
+.q-tabs button[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.q-filter { padding: 16px 20px; }
+.q-filter .input { flex: 1 1 240px; }
+.q-filter .select { width: auto; }
+.q-item {
+  padding: 18px 20px; display: grid; grid-template-columns: minmax(0,1fr) auto auto;
+  gap: 16px; align-items: center; color: var(--text); border-top: 1px solid var(--border);
+}
+.q-item:hover { text-decoration: none; }
+.q-item .stack { gap: 6px; }
+.q-state { text-align: right; line-height: 1.8; }
+.questions summary { cursor: pointer; padding: 12px 0; color: var(--accent-text); }
+.questions article + article { border-top: 1px solid var(--border); }
+.questions .editor-split > * { min-width: 0; }
+@media (max-width: 720px) {
+  .q-item { padding: 12px; gap: 6px; }
+  .questions .editor-split { grid-template-columns: 1fr; }
+}

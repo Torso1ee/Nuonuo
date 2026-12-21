@@ -40,6 +40,27 @@ CREATE TABLE IF NOT EXISTS tags (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL UNIQUE
 );
+CREATE TABLE IF NOT EXISTS questions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL, stem TEXT NOT NULL, solution TEXT NOT NULL,
+  method TEXT NOT NULL, source TEXT NOT NULL,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS question_links (
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  kp_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  PRIMARY KEY(question_id,kp_id)
+);
+CREATE INDEX IF NOT EXISTS idx_question_kp ON question_links(kp_id);
+CREATE TABLE IF NOT EXISTS attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  outcome TEXT NOT NULL, answer TEXT NOT NULL, reason TEXT NOT NULL,
+  mistakes TEXT NOT NULL, duration_seconds INTEGER NOT NULL,
+  attempted_at TEXT NOT NULL, due_day TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_attempt_question ON attempts(question_id,id);
+
 CREATE TABLE IF NOT EXISTS kp_tags (
   kp_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
   tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,

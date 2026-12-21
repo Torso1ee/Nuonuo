@@ -236,9 +236,32 @@ fn graph_tools() -> Vec<Value> {
     ]
 }
 
+fn question_tools() -> Value {
+    let obj = |props: Value, required: &[&str]| json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    let id = json!({"type":"integer","minimum":1});
+    let text = json!({"type":"string"});
+    let mistake = json!({"type":"string","enum":crate::questions::MISTAKES});
+    let attempt = json!({
+        "outcome":{"type":"string","enum":["correct","wrong","hinted","guessed"],"description":"独立答对、答错、提示后答对、猜对"},
+        "answer":text,"reason":{"type":"string","description":"错误原因、解题警示或复盘笔记"},
+        "mistakes":{"type":"array","items":mistake},"duration_seconds":{"type":"integer","minimum":0,"maximum":86400}
+    });
+    let fields = json!({"title":text,"stem":text,"source":text,"solution":text,"method":text,
+        "kp_ids":{"type":"array","items":id,"description":"关联知识点 id 列表，更新时整组替换"}});
+    json!([
+        {"name":"search_questions","description":"按关键词 q、知识点 kp_id、历史错因或状态搜索题库。mistakes 为所有曾经出错的题，pending 待重做，due 已到期。","inputSchema":obj(json!({"q":text,"kp_id":id,"mistake":mistake,"status":{"type":"string","enum":["all","mistakes","pending","due","correct","new"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),&[])},
+        {"name":"get_question","description":"读取题干、参考解答、解题方法、关联知识点和历次作答。","inputSchema":obj(json!({"id":id}),&["id"])},
+        {"name":"create_question","description":"保存题目。stem 为题干，solution 为解答，method 为解题技巧，支持 Markdown 和 $公式$。先搜索去重，使用 search_knowledge 查找知识点。仅在已知实际作答时附带 attempt。","inputSchema":obj(with(fields.clone(),json!({"attempt":obj(attempt.clone(),&["outcome"])})),&["title","stem"])},
+        {"name":"update_question","description":"部分修改题目或关联，不修改作答历史。","inputSchema":obj(with(fields,json!({"id":id})),&["id"])},
+        {"name":"record_attempt","description":"追加一次实际作答。仅独立答对用 correct，其余结果自动安排次日重做。","inputSchema":obj(with(attempt,json!({"id":id})),&["id","outcome"])},
+        {"name":"delete_question","description":"永久删除题目及其作答记录，需要 delete 权限，请先确认。","inputSchema":obj(json!({"id":id}),&["id"])}
+    ])
+}
+
 fn tools() -> Value {
     let mut all = base_tools();
     all.as_array_mut().unwrap().extend(graph_tools());
+    all.as_array_mut().unwrap().append(question_tools().as_array_mut().unwrap());
     all
 }
 
@@ -332,7 +355,7 @@ fn slim_nodes(mut r: Value) -> Value {
     r
 }
 
-fn call_graph_tool(api: &Api, name: &str, args: &Value) -> Result<Value, String> {
+fn call_resource_tool(api: &Api, name: &str, args: &Value) -> Result<Value, String> {
     // 目录路径 → directory_id；其余参数原样交给 REST 接口校验
     let mut a = args.clone();
     if let Some(m) = a.as_object_mut() {
@@ -347,6 +370,12 @@ fn call_graph_tool(api: &Api, name: &str, args: &Value) -> Result<Value, String>
         Ok(id)
     };
     match name {
+        "search_questions" => api.call("GET", &format!("/questions{}", query(&a)), None),
+        "create_question" => api.call("POST", "/questions", Some(&a)),
+        "get_question" => api.call("GET", &format!("/questions/{}", take("id")?), None),
+        "delete_question" => api.call("DELETE", &format!("/questions/{}", take("id")?), None),
+        "update_question" => api.call("PATCH", &format!("/questions/{}", take("id")?), Some(&a)),
+        "record_attempt" => api.call("POST", &format!("/questions/{}/attempts", take("id")?), Some(&a)),
         "get_knowledge_graph" => {
             if a["limit"].is_null() {
                 a["limit"] = json!(100);
@@ -509,7 +538,7 @@ fn call_tool(api: &Api, name: &str, args: &Value) -> Result<String, String> {
             Ok(format!("已记录。\n\n{}", pretty(&json!({ "card_id": id, "rating": r["rating_label"], "next_review": r["state"]["due"], "retrievability": r["state"]["retrievability"] }))))
         }
         "delete_knowledge_point" => Ok(format!("已删除。\n\n{}", pretty(&api.call("DELETE", &format!("/knowledge/{}", id_arg(args, "id")?), None)?))),
-        _ => call_graph_tool(api, name, args).map(|v| pretty(&v)),
+        _ => call_resource_tool(api, name, args).map(|v| pretty(&v)),
     }
 }
 

@@ -98,3 +98,17 @@ test('零配置连接：不提供令牌和地址，自动读取本机连接信�
   await fetch(`${B}/settings`, { method: 'PATCH', headers: { 'x-kb-owner': OWNER, 'content-type': 'application/json' }, body: JSON.stringify({ mcp_auto_connect: false }) });
   assert.ok(!fs.existsSync(path.join(dataDir, 'mcp-token')));
 });
+
+test('MCP 录入错题、查找、修改、重做以及删除权限', async () => {
+  const call = async (name, args) => {
+    const r = await client.callTool({ name, arguments: args });
+    assert.ok(!r.isError, text(r));
+    return JSON.parse(text(r));
+  };
+  const { id } = await call('create_question', { title: '积分换元', stem: '换元后积分上下限？', attempt: { outcome: 'guessed', mistakes: ['偶然做对'] } });
+  assert.equal((await call('search_questions', { status: 'pending', q: '积分' })).items[0].id, id);
+  await call('update_question', { id, method: '检查上下限' });
+  assert.equal((await call('get_question', { id })).method, '检查上下限');
+  assert.equal((await call('record_attempt', { id, outcome: 'correct' })).attempts.length, 2);
+  assert.ok((await client.callTool({ name: 'delete_question', arguments: { id } })).isError);
+});

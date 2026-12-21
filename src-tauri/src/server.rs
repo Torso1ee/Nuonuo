@@ -5,7 +5,7 @@ use crate::auth::{self, Actor};
 use crate::review::Scope;
 use crate::util::*;
 use crate::graph::{self, Origin};
-use crate::{ai, backup, clients, db, directories, knowledge, review, scheduler, seed, settings, stats, suggestions, templates};
+use crate::{ai, backup, clients, db, directories, knowledge, questions, review, scheduler, seed, settings, stats, suggestions, templates};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -191,6 +191,9 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/directories/{id}/move", post(dir_move))
         .route("/directories/{id}/to-root", post(dir_to_root))
         .route("/tags", get(tags))
+        .route("/questions", get(question_list).post(question_create))
+        .route("/questions/{id}", get(question_get).patch(question_edit).delete(question_delete))
+        .route("/questions/{id}/attempts", post(question_attempt))
         .route("/knowledge", get(kp_search).post(kp_create))
         .route("/knowledge/bulk", post(kp_bulk))
         .route("/knowledge/similar", post(kp_similar))
@@ -307,6 +310,7 @@ async fn meta(State(st): St, Extension(a): Extension<Actor>) -> Res {
     let c = st.conn();
     let mut m = templates::meta_json();
     let (ratings, states) = scheduler::labels_json();
+    m["mistake_types"] = json!(questions::MISTAKES);
     m["ratings"] = ratings;
     m["states"] = states;
     m["scopes"] = auth::scopes_json();
@@ -404,6 +408,41 @@ async fn tags(State(st): St, Extension(a): Extension<Actor>) -> Res {
 }
 
 // ---------------------------------------------------------------- 知识点
+
+async fn question_list(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
+    a.require("read")?;
+    Ok(Json(questions::list(&st.conn(), &Value::Object(q))?))
+}
+
+async fn question_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> R<impl IntoResponse> {
+    a.require("write")?;
+    let question = questions::save(&st.conn(), None, &body_json(&b)?)?;
+    Ok((StatusCode::CREATED, Json(if a.has("read") { question } else { json!({"id": question["id"]}) })))
+}
+
+async fn question_get(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.require("read")?;
+    Ok(Json(questions::get(&st.conn(), parse_id(&id)?)?))
+}
+
+async fn question_edit(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {
+    a.require("write")?;
+    let id = parse_id(&id)?;
+    let question = questions::save(&st.conn(), Some(id), &body_json(&b)?)?;
+    Ok(Json(if a.has("read") { question } else { json!({"id": id}) }))
+}
+
+async fn question_attempt(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {
+    a.require("write")?;
+    let id = parse_id(&id)?;
+    let question = questions::attempt(&st.conn(), id, &body_json(&b)?)?;
+    Ok(Json(if a.has("read") { question } else { json!({"id": id}) }))
+}
+
+async fn question_delete(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.require("delete")?;
+    Ok(Json(questions::delete(&st.conn(), parse_id(&id)?)?))
+}
 
 async fn kp_search(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
     a.require("read")?;

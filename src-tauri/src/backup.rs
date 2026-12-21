@@ -53,6 +53,7 @@ pub fn export_json(c: &Connection, include_reviews: bool, include_settings: bool
         "exported_at": now_iso(),
         "directories": query_json(c, "SELECT id, parent_id, name, sort_order FROM directories ORDER BY id", [])?,
         "knowledge_points": kps,
+        "questions": crate::questions::export(c, include_reviews)?,
         "relationship_types": query_json(c, "SELECT key, label, inverse_label, description, symmetric FROM relation_types ORDER BY created_at, key", [])?.into_iter().map(|mut t| {
             t["symmetric"] = json!(t.i("symmetric") != 0);
             t
@@ -186,10 +187,11 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
         return Err(ApiError::bad("不是有效的知识库备份文件"));
     }
     let mut stats = (0, 0, 0, 0);
+    let mut question_count = 0;
     let mut graph_stats = (0, 0, vec![]);
     tx(c, || {
         if replace {
-            for t in ["idempotency_keys", "relation_suggestions", "kp_relations", "relation_types", "review_logs", "card_states", "cards", "kp_links", "kp_tags", "tags", "knowledge_points", "directories"] {
+            for t in ["questions", "idempotency_keys", "relation_suggestions", "kp_relations", "relation_types", "review_logs", "card_states", "cards", "kp_links", "kp_tags", "tags", "knowledge_points", "directories"] {
                 c.execute(&format!("DELETE FROM {t}"), [])?;
             }
         }
@@ -257,6 +259,7 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
                 stats.2 += 1;
             }
         }
+        question_count = crate::questions::restore(c, data, &kp_map, replace)?;
         graph_stats = import_graph(c, data, &kp_map, replace)?;
         for l in data["review_logs"].as_array().cloned().unwrap_or_default() {
             let Some(cid) = card_map.get(&l.i("card_id")) else { continue };
@@ -277,7 +280,7 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
             settings::update(c, s)?;
         }
     }
-    Ok(json!({ "directories": stats.0, "knowledge_points": stats.1, "cards": stats.2, "review_logs": stats.3, "relationships": graph_stats.0, "relationship_suggestions": graph_stats.1, "unresolved": graph_stats.2 }))
+    Ok(json!({ "directories": stats.0, "knowledge_points": stats.1, "questions": question_count, "cards": stats.2, "review_logs": stats.3, "relationships": graph_stats.0, "relationship_suggestions": graph_stats.1, "unresolved": graph_stats.2 }))
 }
 
 // ---------------------------------------------------------------- Markdown
