@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, download, isDesktop } from '../api.js';
+import { CloudPanel } from '../cloud/Cloud.jsx';
 import { useLoad, useMeta, useToast, useDialog, ErrorBox, DirSelect, Modal, fmtDate } from '../components/ui.jsx';
 
 const TABS = [
@@ -8,6 +9,7 @@ const TABS = [
   ['ai', 'AI 服务'],
   ['api', '开放接口'],
   ['data', '数据管理'],
+  ['cloud', '云同步'],
   ['audit', '操作日志'],
 ];
 
@@ -46,6 +48,7 @@ export default function Settings() {
       {s.data && tab === 'ai' && <AiSettings s={s.data} save={save} />}
       {tab === 'api' && <ApiSettings />}
       {tab === 'data' && <DataSettings />}
+      {tab === 'cloud' && <CloudPanel />}
       {tab === 'audit' && <AuditLog />}
     </div>
   );

@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-cloud/
 data/
 *.log
 src-tauri/target/

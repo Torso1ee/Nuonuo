@@ -9,6 +9,7 @@ import Graph from './pages/Graph.jsx';
 import Review from './pages/Review.jsx';
 import Stats from './pages/Stats.jsx';
 import Settings from './pages/Settings.jsx';
+import Cloud from './cloud/Cloud.jsx';
 
 /** 每日复习提醒：页面打开期间，到点且仍有待复习卡片时提醒一次 */
 function useReminder(navigate) {
@@ -65,7 +66,10 @@ export default function App() {
   const [due, setDue] = useState(null);
 
   useEffect(() => {
-    api.get('/review/plan').then((p) => setDue(p.counts.remaining), () => {});
+    const refresh = () => api.get('/review/plan').then((p) => setDue(p.counts.remaining), () => {});
+    refresh();
+    window.addEventListener('nuonuo:reviews', refresh);
+    return () => window.removeEventListener('nuonuo:reviews', refresh);
   }, [loc.pathname]);
 
   if (meta.error)
@@ -129,6 +133,7 @@ export default function App() {
               </button>
             </div>
           )}
+          <Cloud desktop reviewing={inReview}>
           <Routes>
             <Route path="/" element={<Today />} />
             <Route path="/kb/*" element={<Knowledge />} />
@@ -139,6 +144,7 @@ export default function App() {
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<div className="page empty">页面不存在</div>} />
           </Routes>
+          </Cloud>
         </main>
       </div>
     </MetaContext.Provider>

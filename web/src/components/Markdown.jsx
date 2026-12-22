@@ -31,7 +31,7 @@ export function wrapFormula(text) {
   return `$$\n${t}\n$$`;
 }
 
-function Markdown({ children, className = '', formula = false }) {
+function Markdown({ children, className = '', formula = false, imageComponent }) {
   const raw = formula ? wrapFormula(children) : normalizeDelimiters(String(children || ''));
   // 单独成行的 $$...$$ 视为独立公式（居中显示）
   const text = raw.replace(/^[ \t]*\$\$([^\n]+?)\$\$[ \t]*$/gm, '$$$$\n$1\n$$$$');
@@ -42,6 +42,7 @@ function Markdown({ children, className = '', formula = false }) {
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: 'ignore' }], [rehypeHighlight, { detect: true, ignoreMissing: true }]]}
         components={{
+          ...(imageComponent ? { img: imageComponent } : {}),
           a: ({ node, ...p }) => <a {...p} target={p.href?.startsWith('/') ? undefined : '_blank'} rel="noreferrer" />,
           code: ({ node, className: c, children: ch, ...p }) => {
             const s = String(ch);

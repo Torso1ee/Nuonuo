@@ -1,0 +1,37 @@
+.cloud-page { max-width: 740px; margin: auto; padding: 20px 16px calc(24px + env(safe-area-inset-bottom)); }
+.cloud-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.cloud-head h1 { flex: 1; font-size: 23px; margin: 0; }
+.cloud-page .card { padding: clamp(18px, 4vw, 30px); border-radius: 18px; min-width: 0; }
+.cloud-page .input, .cloud-page .btn { min-height: 44px; font-size: 16px; }
+.cloud-page label .input { margin-top: 6px; }
+.cloud-page .cloud-head .btn { font-size:14px; background:transparent; border:none; color:var(--accent-text); }
+.cloud-page .md { font-size: 16px; line-height: 1.8; overflow-x: auto; }
+.cloud-page .md img { max-width: 100%; height: auto; }
+.cloud-page .md pre { white-space:pre; }
+.cloud-page .md .katex-display { overflow-x:auto; padding:4px; }
+.cloud-page summary { cursor:pointer; padding: 11px 0; font-size:16px; }
+.cloud-page .point { border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+.cloud-page .point[open] summary { color:var(--accent-text); font-weight:600; }
+.cloud-page .point .md { margin-bottom:16px; }
+.cloud-tabs { display:flex; background:var(--surface-3); padding:4px; border-radius:14px; gap:4px; }
+.cloud-tabs .btn { flex:1; border:none; color:var(--text-2); background:transparent; border-radius:11px; }
+.cloud-tabs .btn[aria-pressed=true] { background:var(--surface); color:var(--accent-text); box-shadow:var(--shadow); font-weight:600; }
+.cloud-page .question { gap:18px; }
+.cloud-page .question h2 { font-size:21px; margin:0; line-height:1.5; }
+.cloud-answer { border-top:1px solid var(--border); padding-top:16px; }
+.cloud-caption { color:var(--accent-text); font-size:13px; font-weight:600; margin-bottom:8px; }
+.cloud-ratings { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+.cloud-ratings .btn { padding:0; font-size:15px; font-weight:600; min-height:50px; }
+.cloud-ratings .btn:nth-child(1) { color:var(--bad); background:var(--bad-soft); }
+.cloud-ratings .btn:nth-child(2) { color:var(--warn); background:var(--warn-soft); }
+.cloud-ratings .btn:nth-child(3) { color:var(--accent-text); background:var(--accent-soft); }
+.cloud-ratings .btn:nth-child(4) { color:var(--good); background:var(--good-soft); }
+.cloud-page .cloud-meta { display:flex; justify-content:space-between; flex-wrap:wrap; gap:5px; color:var(--text-2); font-size:13px; padding:0 4px; }
+.cloud-page .cloud-meta strong { color:var(--accent-text); }
+.cloud-page .card .btn.primary { min-height:50px; }
+@media (max-width:480px) {
+  .cloud-page { padding:12px 12px calc(16px + env(safe-area-inset-bottom)); }
+  .cloud-page .cloud-head { margin-bottom:0; }
+  .cloud-ratings { gap:5px; }
+  .cloud-page .btn { white-space:normal; height:auto; }
+}

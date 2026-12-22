@@ -224,6 +224,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/review/session", post(review_session))
         .route("/review/cards/{id}", get(review_card).post(review_submit_one))
         .route("/review/submit", post(review_submit_many))
+        .route("/cloud/exchange", post(cloud_exchange))
         .route("/ai/quiz", post(ai_quiz))
         .route("/ai/evaluate", post(ai_evaluate))
         .route("/stats/dashboard", get(stats_dashboard))
@@ -711,6 +712,13 @@ async fn review_card(State(st): St, Extension(a): Extension<Actor>, Path(id): Pa
 
 fn source_of(a: &Actor) -> String {
     if a.is_token() { a.name.clone() } else { "web".into() }
+}
+
+async fn cloud_exchange(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    if a.kind != auth::ActorKind::Owner {
+        return Err(ApiError::forbidden("仅允许本机应用同步"));
+    }
+    Ok(Json(crate::cloud::exchange(&st.conn(), &body_json(&b)?)?))
 }
 
 async fn review_submit_one(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {

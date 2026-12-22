@@ -8,6 +8,7 @@
     "dev": "tauri dev",
     "dev:web": "vite",
     "build": "vite build",
+    "build:cloud": "vite build --mode cloud --base ./ --outDir ../dist-cloud",
     "app:build": "tauri build",
     "test": "cargo test --manifest-path src-tauri/Cargo.toml --lib && cargo build --manifest-path src-tauri/Cargo.toml && node --test test/*.test.js",
     "gen:fsrs-reference": "node scripts/gen-fsrs-reference.mjs",
@@ -31,5 +32,8 @@
     "ts-fsrs": "^5.4.2",
     "vite": "^8.4.1",
     "zod": "^4.6.7"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.121.0"
   }
 }

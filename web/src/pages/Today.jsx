@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, qs } from '../api.js';
 import { useLoad, ErrorBox, Icon, Modal, DirSelect, pct } from '../components/ui.jsx';
@@ -13,6 +13,11 @@ export default function Today() {
   const plan = useLoad(() => api.get(`/review/plan${qs(scope)}`), [scope.directory_id, scope.tag]);
   const side = useLoad(() => Promise.all([api.get('/review/forecast?days=14'), api.get('/stats/weak?limit=8'), api.get('/tags'), api.get('/stats/overview')]), []);
   const [custom, setCustom] = useState(false);
+  useEffect(() => {
+    const refresh = () => { plan.reload(); side.reload(); };
+    window.addEventListener('nuonuo:reviews', refresh);
+    return () => window.removeEventListener('nuonuo:reviews', refresh);
+  }, [plan.reload, side.reload]);
 
   const now = new Date();
   const p = plan.data;

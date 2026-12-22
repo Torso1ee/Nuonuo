@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod auth;
 pub mod backup;
+mod cloud;
 pub mod clients;
 pub mod db;
 pub mod directories;
