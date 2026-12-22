@@ -125,6 +125,9 @@ test('统计面板', async () => {
   assert.ok(d.overview.knowledge_points > 0);
   assert.equal(d.forecast.days.length, 30);
   assert.equal(d.history.length, 90);
+  for (let i = 1; i < d.history.length; i++) {
+    assert.equal(Date.parse(d.history[i].date) - Date.parse(d.history[i - 1].date), 86400000);
+  }
 });
 
 test('题库：关联、错因、重做、备份迁移和级联删除', async () => {
@@ -172,4 +175,63 @@ test('题库：关联、错因、重做、备份迁移和级联删除', async ()
   assert.deepEqual((await owner(path)).body.knowledge_points, []);
   assert.equal((await owner(path, { method: 'DELETE' })).status, 200);
   assert.equal((await owner(path)).status, 404);
+});
+
+test('方法和辨析：多解、独立评分、错题重练、关联与备份', async () => {
+  const send = (url, data = {}, method = 'POST') => owner(url, { method, body: JSON.stringify(data) });
+  const queue = async () => (await owner('/training/queue')).body;
+  const submit = async data => {
+    const r = await send('/training/submit', data);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body;
+  };
+  const kp = (await owner('/knowledge')).body.items[0];
+  assert.equal((await send('/training/examples')).status, 200);
+  assert.equal((await send('/training/examples')).status, 409);
+  const first = await queue();
+  assert.equal(first.questions.length, 3);
+  assert.equal(first.claims.length, 4);
+  assert.equal((await owner('/questions')).body.total, 3);
+  const id = first.questions[0].id;
+  const alt = { kind: 'method', title: '洛必达法则', cues: '零比零', explanation: '核对条件后分子分母分别求导',
+    question_ids: [id, id], kp_ids: [kp.id] };
+  const method = (await send('/training', alt)).body.id;
+  assert.ok(method);
+  assert.equal((await send('/training/' + method, { ...alt, question_ids: [999999] }, 'PUT')).status, 400);
+  assert.equal((await owner('/training?question_id=' + id)).body.total, 2);
+  assert.equal((await owner('/training?kp_id=' + kp.id)).body.items[0].questions.length, 1);
+  assert.equal((await submit({ id, mode: 'choice', method_id: method })).correct, 1);
+  assert.equal((await submit({ id, mode: 'choice', method_id: first.methods[0].id })).correct, 1);
+  assert.equal((await submit({ id, mode: 'choice', method_id: first.methods[1].id, self_correct: true })).correct, 0);
+  assert.equal((await queue()).questions[0].last_correct, 0);
+  assert.equal((await send('/training/submit', { id, mode: 'recall', note: '提示' })).status, 400);
+  assert.equal((await submit({ id, mode: 'recall', note: '展开', self_correct: true, seconds: 9 })).correct, 1);
+  assert.equal((await owner('/questions/' + id)).body.attempts.length, 0);
+  const claim = { kind: 'claim', title: '可导必连续', explanation: '根据导数定义', truth: true, kp_ids: [kp.id] };
+  assert.equal((await send('/training', { ...claim, truth: 'true' })).status, 400);
+  const cid = (await send('/training', claim)).body.id;
+  assert.equal((await submit({ mode: 'judgment', id: cid, truth: false })).correct, 0);
+  assert.equal((await submit({ mode: 'judgment', id: cid, truth: true, note: '用差商' })).correct, 1);
+  assert.equal((await submit({ mode: 'judgment', id: cid, skip: true, truth: true })).correct, 0);
+  const snapshot = await queue();
+  assert.equal(snapshot.stats.find(s => s.mode === 'choice').hits, 2);
+  assert.equal(snapshot.history.length, 7);
+  const exp = (await owner('/export/json')).body;
+  assert.deepEqual((await owner('/export/json?reviews=false')).body.training.logs, []);
+  const bad = structuredClone(exp);
+  bad.training.items[0].kp_ids = [999999];
+  assert.equal((await send('/import/json', { data: bad, replace: true })).status, 400);
+  assert.equal((await queue()).history.length, 7);
+  assert.equal((await send('/import/json', { data: exp, replace: false })).status, 200);
+  const merged = await queue();
+  assert.equal(merged.history.length, 14);
+  assert.notEqual(merged.history[0].claim_id, cid);
+  assert.notEqual(merged.history[6].question_id, id);
+  assert.equal((await send('/import/json', { data: exp, replace: true })).status, 200);
+  assert.equal((await queue()).history.length, 7);
+  assert.equal((await owner('/training/' + cid, { method: 'DELETE' })).status, 200);
+  assert.equal((await queue()).history.length, 4);
+  assert.equal((await owner('/questions/' + id, { method: 'DELETE' })).status, 200);
+  assert.equal((await queue()).history.length, 0);
+  assert.equal((await owner('/training?kind=method')).body.total, 4);
 });

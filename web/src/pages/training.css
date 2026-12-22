@@ -1,0 +1,15 @@
+.training progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.training .select { width: auto; max-width: 300px; }
+.training .tr-scope { margin-bottom: 16px; }
+.training .tr-title, .training .tr-mode b { font-size: 17px; font-weight: 600; }
+.training .tr-mode { text-align: left; cursor: pointer; font: inherit; color: var(--text); }
+.training .tr-mode[aria-pressed=true] { border-color: var(--accent); background: var(--accent-soft); }
+.training .tr-mode:hover { border-color: var(--accent); }
+.training .tr-prompt { padding: 20px; border-radius: 8px; background: var(--surface-2); font-size: 18px; }
+.training .tr-option { height: auto; min-height: 58px; white-space: normal; justify-content: flex-start; text-align: left; }
+.training .tr-option b { color: var(--accent-text); }
+.training .tr-over { color: var(--warn); }
+.training .tag { height: auto; min-height: 24px; }
+.training .tr-title p, .training .tr-option p { margin: 0; }
+.training details[open] { border-top: 1px solid var(--border); }
+.training article .row a.btn { white-space: normal; height: auto; min-height: 30px; }

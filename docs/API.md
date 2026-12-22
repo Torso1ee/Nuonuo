@@ -159,6 +159,52 @@ Authorization: Bearer kb_xxxxxxxx
 | POST | `/graph/suggestions/:id/review` | `{ "decision": "accept" \| "edit" \| "reject" }`，`accept` 和 `edit` 可同时修改类型、方向和说明 |
 | POST | `/graph/suggestions/review` | 批量处理：`{ "ids": [1, 2], "decision": "accept" \| "reject" }` |
 
+## 方法与辨析
+
+| 接口 | 权限 | 对应 MCP 工具 |
+|---|---|---|
+| GET /training | read | `search_training_items` |
+| POST /training | write | `create_training_item` |
+| PUT /training/{id} | write | `replace_training_item` |
+| DELETE /training/{id} | delete | `delete_training_item` |
+| GET /training/queue | read | `get_training_queue` |
+| POST /training/submit | read + write | `submit_training` |
+| POST /training/examples | write | 仅 REST，原子导入高数示例 |
+
+列表支持 `kind`、`q`、`kp_id`、`question_id` 和 `limit`，返回 `items` 与 `total`。关联对象在 `knowledge_points` 和 `questions` 中。MCP 默认最多返回 30 条。创建与替换返回条目编号。PUT 为全量替换，类型不可更改，省略关联数组将清空原关联。同一类型下标题唯一。
+
+方法示例（编号换成已有知识点和题目编号）
+
+```json
+{
+  "kind": "method", "title": "夹逼准则",
+  "cues": "有界振荡因子乘无穷小",
+  "explanation": "取绝对值，找趋于零的上界。",
+  "pitfalls": "先检查振荡因子是否有界。",
+  "kp_ids": [1], "question_ids": [2]
+}
+```
+
+辨析命题示例
+
+```json
+{
+  "kind": "claim", "title": "连续函数一定可导。",
+  "truth": false, "explanation": "$f(x)=|x|$ 在零点连续但不可导。",
+  "kp_ids": [], "question_ids": []
+}
+```
+
+训练队列返回 `questions`、`claims`、`methods`、`history` 和 `stats`。识别题和自由回忆共享题目的 `last_correct`，未练习为 null。历史包含答案，展示练习时需隐藏。
+
+| mode | id 指向 | 额外作答字段 |
+|---|---|---|
+| choice | 原题 | method_id，已关联的任一方法均判对 |
+| recall | 原题 | note 写思路，self_correct 传布尔自评 |
+| judgment | 命题 | truth 传布尔判断，note 可写证明或反例 |
+
+可选 `seconds` 为 0–86400 的整数，`skip: true` 跳过并按未答对计。提交返回本次记录，含题干、回答、解析快照及 `correct`（0 或 1）。删除题目或命题时相应训练记录级联删除。合并备份时关联编号自动重映射，同名条目加导入后缀。
+
 ## 复习
 
 | 方法 | 路径 | 说明 |

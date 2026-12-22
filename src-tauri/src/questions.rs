@@ -125,7 +125,7 @@ pub fn get(c: &Connection, id: i64) -> R<Value> {
     Ok(q)
 }
 
-fn insert(c: &Connection, v: &Value, keep: bool) -> R<i64> {
+pub(crate) fn insert(c: &Connection, v: &Value, keep: bool) -> R<i64> {
     let stamp = now_iso();
     c.execute(
         "INSERT INTO questions(id,title,stem,solution,method,source,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -268,11 +268,14 @@ pub fn export(c: &Connection, history: bool) -> R<Vec<Value>> {
 }
 
 // 在外层导入事务内执行，合并导入时重新分配关联编号。
-pub fn restore(c: &Connection, data: &Value, map: &HashMap<i64, i64>, keep: bool) -> R<usize> {
-    let Some(rows) = data.get("questions") else { return Ok(0) };
+pub fn restore(c: &Connection, data: &Value, map: &HashMap<i64, i64>, keep: bool) -> R<HashMap<i64,i64>> {
+    let mut ids = HashMap::new();
+    let Some(rows) = data.get("questions") else { return Ok(ids) };
     let rows = rows.as_array().ok_or_else(|| ApiError::bad("题库格式无效"))?;
     for q in rows {
         let id = insert(c, q, keep)?;
+        let old = as_id(&q["id"]).ok_or_else(|| ApiError::bad("备份题目编号无效"))?;
+        if ids.insert(old,id).is_some(){return Err(ApiError::bad("备份题目编号重复"))}
         let mut keys = vec![];
         for k in q["kp_ids"].as_array().ok_or_else(|| ApiError::bad("关联格式无效"))? {
             keys.push(
@@ -288,5 +291,5 @@ pub fn restore(c: &Connection, data: &Value, map: &HashMap<i64, i64>, keep: bool
             }
         }
     }
-    Ok(rows.len())
+    Ok(ids)
 }

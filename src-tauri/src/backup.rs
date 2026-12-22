@@ -54,6 +54,7 @@ pub fn export_json(c: &Connection, include_reviews: bool, include_settings: bool
         "directories": query_json(c, "SELECT id, parent_id, name, sort_order FROM directories ORDER BY id", [])?,
         "knowledge_points": kps,
         "questions": crate::questions::export(c, include_reviews)?,
+        "training": crate::training::export(c,include_reviews)?,
         "relationship_types": query_json(c, "SELECT key, label, inverse_label, description, symmetric FROM relation_types ORDER BY created_at, key", [])?.into_iter().map(|mut t| {
             t["symmetric"] = json!(t.i("symmetric") != 0);
             t
@@ -191,7 +192,7 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
     let mut graph_stats = (0, 0, vec![]);
     tx(c, || {
         if replace {
-            for t in ["questions", "idempotency_keys", "relation_suggestions", "kp_relations", "relation_types", "review_logs", "card_states", "cards", "kp_links", "kp_tags", "tags", "knowledge_points", "directories"] {
+            for t in ["training_logs", "training_items", "questions", "idempotency_keys", "relation_suggestions", "kp_relations", "relation_types", "review_logs", "card_states", "cards", "kp_links", "kp_tags", "tags", "knowledge_points", "directories"] {
                 c.execute(&format!("DELETE FROM {t}"), [])?;
             }
         }
@@ -259,7 +260,9 @@ pub fn import_json(c: &Connection, data: &Value, replace: bool) -> R<Value> {
                 stats.2 += 1;
             }
         }
-        question_count = crate::questions::restore(c, data, &kp_map, replace)?;
+        let question_map = crate::questions::restore(c, data, &kp_map, replace)?;
+        question_count = question_map.len();
+        crate::training::restore(c, data, &kp_map, &question_map, replace)?;
         graph_stats = import_graph(c, data, &kp_map, replace)?;
         for l in data["review_logs"].as_array().cloned().unwrap_or_default() {
             let Some(cid) = card_map.get(&l.i("card_id")) else { continue };

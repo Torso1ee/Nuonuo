@@ -178,6 +178,7 @@ export default function KpView({ id, onChanged, onDeleted, onEdit }) {
       <div className="section">
         <div className="row-between">
           <h3>关联题目 · {questions.data?.total ?? '…'}</h3>
+          <Link to={`/training?kp_id=${k.id}`}>方法与辨析</Link>
           <Link to={`/questions?kp_id=${k.id}`}>查看全部或录题 →</Link>
         </div>
         <ErrorBox error={questions.error} />

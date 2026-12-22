@@ -5,7 +5,7 @@ use crate::auth::{self, Actor};
 use crate::review::Scope;
 use crate::util::*;
 use crate::graph::{self, Origin};
-use crate::{ai, backup, clients, db, directories, knowledge, questions, review, scheduler, seed, settings, stats, suggestions, templates};
+use crate::{ai, backup, clients, db, directories, knowledge, questions, review, scheduler, seed, settings, stats, suggestions, templates, training};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Multipart, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -191,6 +191,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/directories/{id}/move", post(dir_move))
         .route("/directories/{id}/to-root", post(dir_to_root))
         .route("/tags", get(tags))
+        .route("/training", get(training_list).post(training_create))
+        .route("/training/{id}", axum::routing::put(training_update).delete(training_delete))
+        .route("/training/queue", get(training_queue))
+        .route("/training/submit", post(training_submit))
+        .route("/training/examples", post(training_examples))
         .route("/questions", get(question_list).post(question_create))
         .route("/questions/{id}", get(question_get).patch(question_edit).delete(question_delete))
         .route("/questions/{id}/attempts", post(question_attempt))
@@ -409,6 +414,42 @@ async fn tags(State(st): St, Extension(a): Extension<Actor>) -> Res {
 }
 
 // ---------------------------------------------------------------- 知识点
+
+async fn training_list(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
+    a.require("read")?;
+    Ok(Json(training::list(&st.conn(), &Value::Object(q))?))
+}
+
+async fn training_queue(State(st): St, Extension(a): Extension<Actor>) -> Res {
+    a.require("read")?;
+    Ok(Json(training::queue(&st.conn())?))
+}
+
+async fn training_submit(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("write")?;
+    a.require("read")?;
+    Ok(Json(training::submit(&st.conn(), &body_json(&b)?)?))
+}
+
+async fn training_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(training::save(&st.conn(), &body_json(&b)?, None)?))
+}
+
+async fn training_update(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>, b: Bytes) -> Res {
+    a.require("write")?;
+    Ok(Json(training::save(&st.conn(), &body_json(&b)?, Some(parse_id(&id)?))?))
+}
+
+async fn training_delete(State(st): St, Extension(a): Extension<Actor>, Path(id): Path<String>) -> Res {
+    a.require("delete")?;
+    Ok(Json(training::delete(&st.conn(), parse_id(&id)?)?))
+}
+
+async fn training_examples(State(st): St, Extension(a): Extension<Actor>) -> Res {
+    a.require("write")?;
+    Ok(Json(training::examples(&st.conn())?))
+}
 
 async fn question_list(State(st): St, Extension(a): Extension<Actor>, Query(q): Query<Map<String, Value>>) -> Res {
     a.require("read")?;

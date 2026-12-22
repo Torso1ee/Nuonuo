@@ -36,6 +36,7 @@ impl Api {
         let mut req = match method {
             "GET" => self.http.get(&url),
             "POST" => self.http.post(&url),
+            "PUT" => self.http.put(&url),
             "PATCH" => self.http.patch(&url),
             "DELETE" => self.http.delete(&url),
             _ => unreachable!(),
@@ -236,6 +237,23 @@ fn graph_tools() -> Vec<Value> {
     ]
 }
 
+fn training_tools() -> Value {
+    let obj = |props: Value, required: &[&str]| json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
+    let id = json!({"type":"integer","minimum":1});
+    let refs = json!({"type":"array","items":id});
+    let kind = json!({"type":"string","enum":["method","claim"]});
+    let text = json!({"type":"string"});
+    let fields = json!({"kind":kind,"title":text,"cues":text,"explanation":text,"pitfalls":text,"truth":{"type":"boolean"},"kp_ids":refs,"question_ids":refs});
+    json!([
+        {"name":"search_training_items","description":"搜索解题方法或辨析命题。返回关联的 knowledge_points 和 questions，默认最多 30 条。","inputSchema":obj(json!({"kind":kind,"q":text,"kp_id":id,"question_id":id,"limit":{"type":"integer","minimum":1,"maximum":200}}),&[])},
+        {"name":"create_training_item","description":"创建 method 方法（cues 识别特征必填，question_ids 表示可用该法的题目）或 claim 辨析命题（title 为命题，truth 必填）。explanation 填步骤、证明或反例，pitfalls 填易错点，kp_ids 关联知识点。","inputSchema":obj(fields.clone(),&["kind","title","explanation"])},
+        {"name":"replace_training_item","description":"完整替换条目，kind 不可变。先查询，保留原关联时需传回 kp_ids 和 question_ids，省略会清空。","inputSchema":obj(with(fields,json!({"id":id})),&["id","kind","title","explanation","kp_ids","question_ids"])},
+        {"name":"delete_training_item","description":"删除方法或辨析命题，命题的训练记录随之删除。需 delete 权限，先确认。","inputSchema":obj(json!({"id":id}),&["id"])},
+        {"name":"get_training_queue","description":"获取可训练题目、方法选项、命题、分模式统计和最近 50 条记录。作答前不要展示历史答案。","inputSchema":obj(json!({}),&[])},
+        {"name":"submit_training","description":"记录真实作答。choice 传题目 id 和 method_id，recall 传题目 id、note 和用户 self_correct 自评，judgment 传命题 id 和 truth。未答出用 skip。","inputSchema":obj(json!({"mode":{"type":"string","enum":["choice","recall","judgment"]},"id":id,"method_id":id,"note":text,"truth":{"type":"boolean"},"skip":{"type":"boolean"},"self_correct":{"type":"boolean"},"seconds":{"type":"integer","minimum":0,"maximum":86400}}),&["mode","id"])}
+    ])
+}
+
 fn question_tools() -> Value {
     let obj = |props: Value, required: &[&str]| json!({"type":"object","properties":props,"required":required,"additionalProperties":false});
     let id = json!({"type":"integer","minimum":1});
@@ -261,6 +279,7 @@ fn question_tools() -> Value {
 fn tools() -> Value {
     let mut all = base_tools();
     all.as_array_mut().unwrap().extend(graph_tools());
+    all.as_array_mut().unwrap().append(training_tools().as_array_mut().unwrap());
     all.as_array_mut().unwrap().append(question_tools().as_array_mut().unwrap());
     all
 }
@@ -370,6 +389,15 @@ fn call_resource_tool(api: &Api, name: &str, args: &Value) -> Result<Value, Stri
         Ok(id)
     };
     match name {
+        "search_training_items" => {
+            if a["limit"].is_null() { a["limit"] = json!(30); }
+            api.call("GET", &format!("/training{}", query(&a)), None)
+        }
+        "create_training_item" => api.call("POST", "/training", Some(&a)),
+        "replace_training_item" => api.call("PUT", &format!("/training/{}", take("id")?), Some(&a)),
+        "delete_training_item" => api.call("DELETE", &format!("/training/{}", take("id")?), None),
+        "get_training_queue" => api.call("GET", "/training/queue", None),
+        "submit_training" => api.call("POST", "/training/submit", Some(&a)),
         "search_questions" => api.call("GET", &format!("/questions{}", query(&a)), None),
         "create_question" => api.call("POST", "/questions", Some(&a)),
         "get_question" => api.call("GET", &format!("/questions/{}", take("id")?), None),

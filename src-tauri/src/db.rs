@@ -61,6 +61,36 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE INDEX IF NOT EXISTS idx_attempt_question ON attempts(question_id,id);
 
+CREATE TABLE IF NOT EXISTS training_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('method','claim')),
+  title TEXT NOT NULL, cues TEXT NOT NULL, explanation TEXT NOT NULL,
+  pitfalls TEXT NOT NULL, truth INTEGER, updated_at TEXT NOT NULL,
+  UNIQUE(kind,title)
+);
+CREATE TABLE IF NOT EXISTS training_kps (
+  item_id INTEGER NOT NULL REFERENCES training_items(id) ON DELETE CASCADE,
+  kp_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
+  PRIMARY KEY(item_id,kp_id)
+);
+CREATE INDEX IF NOT EXISTS idx_training_kp ON training_kps(kp_id);
+CREATE TABLE IF NOT EXISTS training_questions (
+  item_id INTEGER NOT NULL REFERENCES training_items(id) ON DELETE CASCADE,
+  question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+  PRIMARY KEY(item_id,question_id)
+);
+CREATE INDEX IF NOT EXISTS idx_training_question ON training_questions(question_id);
+CREATE TABLE IF NOT EXISTS training_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  question_id INTEGER REFERENCES questions(id) ON DELETE CASCADE,
+  claim_id INTEGER REFERENCES training_items(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL, prompt TEXT NOT NULL, response TEXT NOT NULL, reference TEXT NOT NULL,
+  correct INTEGER NOT NULL, seconds INTEGER NOT NULL, created_at TEXT NOT NULL,
+  CHECK((question_id IS NULL) != (claim_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_training_logs_q ON training_logs(question_id,id);
+CREATE INDEX IF NOT EXISTS idx_training_logs_c ON training_logs(claim_id,id);
+
 CREATE TABLE IF NOT EXISTS kp_tags (
   kp_id INTEGER NOT NULL REFERENCES knowledge_points(id) ON DELETE CASCADE,
   tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,

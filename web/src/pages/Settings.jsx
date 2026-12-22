@@ -531,7 +531,7 @@ function DataSettings() {
   const readFiles = (files) => Promise.all([...files].map((f) => f.text().then((content) => ({ name: f.name, content }))));
   const importJson = async (file, replace) => {
     if (!file) return;
-    if (replace && !(await dialog.confirm('完整恢复会清空当前所有知识点、卡片、题目、作答及复习记录，替换为备份中的内容。建议先导出一份当前备份。确定继续？', { title: '从备份恢复', okText: '清空并恢复', danger: true }))) return;
+    if (replace && !(await dialog.confirm('完整恢复会清空当前所有知识点、卡片、题目、方法、辨析命题、训练、作答及复习记录，替换为备份中的内容。建议先导出一份当前备份。确定继续？', { title: '从备份恢复', okText: '清空并恢复', danger: true }))) return;
     setBusy(true);
     try {
       const data = JSON.parse(await file.text());
@@ -591,7 +591,7 @@ function DataSettings() {
           </button>
         </div>
         <p className="hint" style={{ margin: 0 }}>
-          完整备份包含题目与作答历史、目录、知识点、卡片、记忆状态、复习记录和设置（不含 API 密钥与访问令牌）。仅知识内容包含题目和解答，不含作答历史。图片需要另行备份 uploads 目录。
+          完整备份包含解题方法、辨析命题、训练记录、题目与作答历史、目录、知识点、卡片、记忆状态、复习记录和设置（不含 API 密钥与访问令牌）。仅知识内容包含题目、解答、方法与命题，不含作答和训练历史。图片需要另行备份 uploads 目录。
         </p>
       </div>
       <div className="card card-pad stack">

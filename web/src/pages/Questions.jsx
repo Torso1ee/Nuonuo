@@ -77,17 +77,17 @@ function Bank({ kp }) {
   </>;
 }
 
-function KnowledgePicker({ value, onChange }) {
+export function KnowledgePicker({ value, onChange, question = false }) {
   const [query, setQuery] = useState('');
-  const results = useLoad(() => query.trim() ? api.get('/knowledge' + qs({ q: query.trim(), limit: 10 })) : null, [query]);
+  const results = useLoad(() => query.trim() ? api.get((question ? '/questions' : '/knowledge') + qs({ q: query.trim(), limit: 10 })) : null, [query]);
   return <div className="field">
-    <label htmlFor="kp-query">关联知识点</label>
+    <label htmlFor={question ? 'question-query' : 'kp-query'}>{question ? '关联题目' : '关联知识点'}</label>
     <div className="row">{value.map(k => <button key={k.id} className="btn sm" onClick={() => onChange(value.filter(i => i.id !== k.id))}>{k.title} ×</button>)}</div>
-    <input id="kp-query" className="input" value={query} onChange={e => setQuery(e.target.value)} placeholder="输入关键词查找知识点，可关联多个" />
+    <input id={question ? 'question-query' : 'kp-query'} className="input" value={query} onChange={e => setQuery(e.target.value)} placeholder={question ? '搜索题目标题或题干，可关联多道题' : '输入关键词查找知识点，可关联多个'} />
     <ErrorBox error={results.error} />
-    {results.data?.total === 0 && <span className="hint">没有找到知识点</span>}
+    {results.data?.total === 0 && <span className="hint">没有匹配结果</span>}
     {results.data?.items.filter(k => !value.some(i => i.id === k.id)).map(k =>
-      <button key={k.id} className="btn ghost" onClick={() => { onChange([...value, k]); setQuery(''); }}>{k.title} · {k.directory_path || '未归类'}</button>)}
+      <button key={k.id} className="btn ghost" onClick={() => { onChange([...value, k]); setQuery(''); }}>{k.title} · {question ? k.source || '题库' : k.directory_path || '未归类'}</button>)}
   </div>;
 }
 
@@ -256,6 +256,9 @@ function Workspace({ id }) {
       <Markdown>{question.stem}</Markdown>
     </div>
     {mode === 'practice' ? <Practice question={question} busy={busy} submit={record} cancel={() => setMode('detail')} /> : <>
+      <div className="row">
+        <Link to={'/training?question_id=' + question.id}>关联解题方法或辨析命题 →</Link>
+      </div>
       {latest && <div className="muted">上次{outcomes[latest.outcome]} · {latest.due_day ? latest.due_day + ' 安排重做' : '当前无需重做'}</div>}
       <details><summary>查看参考解答、方法与关联知识点（{question.knowledge_points.length}）</summary><Reference question={question} /></details>
       <details><summary>查看作答历史（{question.attempts.length}）</summary><History attempts={question.attempts} /></details>

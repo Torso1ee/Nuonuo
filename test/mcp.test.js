@@ -112,3 +112,18 @@ test('MCP 录入错题、查找、修改、重做以及删除权限', async () =
   assert.equal((await call('record_attempt', { id, outcome: 'correct' })).attempts.length, 2);
   assert.ok((await client.callTool({ name: 'delete_question', arguments: { id } })).isError);
 });
+
+test('MCP 创建、替换、查询辨析命题和记录真实判断', async () => {
+  const call = async (name, args = {}) => {
+    const r = await client.callTool({ name, arguments: args });
+    assert.ok(!r.isError, text(r));
+    return JSON.parse(text(r));
+  };
+  const draft = { kind: 'claim', title: '连续必可导', truth: false, explanation: '绝对值函数', kp_ids: [], question_ids: [] };
+  const { id } = await call('create_training_item', draft);
+  await call('replace_training_item', { ...draft, id, pitfalls: '逆命题' });
+  assert.equal((await call('search_training_items', { kind: 'claim', q: '连续' })).items[0].pitfalls, '逆命题');
+  assert.equal((await call('submit_training', { mode: 'judgment', id, truth: false })).correct, 1);
+  assert.equal((await call('get_training_queue')).history[0].claim_id, id);
+  assert.ok((await client.callTool({ name: 'delete_training_item', arguments: { id } })).isError);
+});

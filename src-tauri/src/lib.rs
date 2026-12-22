@@ -23,6 +23,7 @@ pub mod settings;
 pub mod stats;
 pub mod suggestions;
 pub mod templates;
+pub mod training;
 pub mod util;
 
 use server::{AppState, Desktop};

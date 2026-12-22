@@ -78,11 +78,11 @@ fn streak(c: &Connection, at: DateTime<Utc>) -> R<i64> {
         .map(|t| day_key(t, st.day_start_hour))
         .collect();
     let mut n = 0;
-    let mut d = at;
-    if !days.contains(&day_key(d, st.day_start_hour)) {
+    let mut d = st.bounds(at).0.with_timezone(&chrono::Local).date_naive();
+    if !days.contains(&d.to_string()) {
         d -= Duration::days(1);
     }
-    while days.contains(&day_key(d, st.day_start_hour)) {
+    while days.contains(&d.to_string()) {
         n += 1;
         d -= Duration::days(1);
     }
@@ -93,15 +93,13 @@ fn streak(c: &Connection, at: DateTime<Utc>) -> R<i64> {
 pub fn history(c: &Connection, days: i64, at: DateTime<Utc>) -> R<Vec<Value>> {
     let st = settings::get(c)?;
     let mut map: BTreeMap<String, (i64, i64, f64, i64, i64)> = BTreeMap::new();
-    let mut order = vec![];
-    for i in (0..days).rev() {
-        let k = day_key(at - Duration::days(i), st.day_start_hour);
-        if !map.contains_key(&k) {
-            order.push(k.clone());
-            map.insert(k, (0, 0, 0.0, 0, 0));
-        }
+    // 夏令时切换时相邻学习日可能相差 23 或 25 小时。
+    let (start, _) = st.bounds(at);
+    let today = start.with_timezone(&chrono::Local).date_naive();
+    for i in 0..days {
+        map.insert((today - Duration::days(i)).to_string(), (0, 0, 0.0, 0, 0));
     }
-    let since = iso(at - Duration::days(days));
+    let since = iso(start - Duration::days(days));
     let mut stmt = c.prepare_cached("SELECT review_at, rating, state, duration_ms FROM review_logs WHERE review_at >= ?1")?;
     let rows = stmt.query_map([since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))?;
     for row in rows {
@@ -121,10 +119,9 @@ pub fn history(c: &Connection, days: i64, at: DateTime<Utc>) -> R<Vec<Value>> {
             }
         }
     }
-    Ok(order
-        .iter()
-        .map(|k| {
-            let (reviews, new_cards, minutes, success, total) = map[k];
+    Ok(map
+        .into_iter()
+        .map(|(k, (reviews, new_cards, minutes, success, total))| {
             json!({
                 "date": k, "reviews": reviews, "new_cards": new_cards, "minutes": (minutes * 10.0).round() / 10.0,
                 "success": success, "recall_total": total,
