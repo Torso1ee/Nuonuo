@@ -48,6 +48,7 @@ const BUILTIN: &[(&str, &str, &str, &str, bool)] = &[
     ("example_of", "例证", "有例子", "源是目标的一个例子", false),
     ("part_of", "属于", "包含", "源是目标的组成部分或子主题", false),
     ("contrasts_with", "对比", "对比", "两者值得对比区分（对称）", true),
+    ("confused_with", "易混淆", "易混淆", "概念、适用条件或结论容易混淆，说明具体区别（对称）", true),
     ("related_to", "相关", "相关", "两者有一般的概念联系（对称）", true),
 ];
 
@@ -619,6 +620,10 @@ fn node_json(c: &Connection, id: i64, paths: &PathMap, at: DateTime<Utc>) -> R<V
     n["directory_path"] = json!(paths.get(n.opt_i("directory_id")));
     n["tags"] = json!(tags_of(c, id)?);
     n["mastery"] = mastery_of(c, id, at)?;
+    n["pending_questions"] = json!(query_i64(c,
+        "SELECT COUNT(*) FROM question_links l JOIN attempts a ON a.id =
+         (SELECT MAX(id) FROM attempts WHERE question_id=l.question_id)
+         WHERE l.kp_id=?1 AND a.due_day IS NOT NULL", [id])?);
     Ok(n)
 }
 
@@ -1083,7 +1088,9 @@ pub fn revision(c: &Connection) -> R<Value> {
                 (SELECT COUNT(*) || '.' || COALESCE(MAX(id), 0) || '.' || COALESCE(MAX(updated_at), '') FROM cards) d,
                 (SELECT COALESCE(MAX(id), 0) FROM review_logs) e,
                 (SELECT COALESCE(group_concat(id || ':' || COALESCE(parent_id, '') || ':' || name), '') FROM directories) f,
-                (SELECT COUNT(*) FROM relation_types) g",
+                (SELECT COUNT(*) FROM relation_types) g,
+                (SELECT COALESCE(MAX(id), 0) FROM attempts) h,
+                (SELECT group_concat(question_id || ':' || kp_id) FROM question_links) i",
         [],
     )?;
     Ok(json!({ "revision": &hex::encode(Sha256::digest(json!(v).to_string().as_bytes()))[..16] }))

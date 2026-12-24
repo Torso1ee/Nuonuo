@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import { useLoad, ErrorBox, MasteryPill, pct } from '../components/ui.jsx';
@@ -8,6 +9,10 @@ const LEVEL_COLORS = { 未学习: 'var(--surface-3)', 薄弱: 'var(--bad)', 一�
 
 export default function Stats() {
   const d = useLoad(() => api.get('/stats/dashboard'), []);
+  useEffect(() => {
+    window.addEventListener('nuonuo:reviews', d.reload);
+    return () => window.removeEventListener('nuonuo:reviews', d.reload);
+  }, [d.reload]);
   if (d.error) return <div className="page"><ErrorBox error={d.error} /></div>;
   if (!d.data) return <div className="page muted">加载中…</div>;
   const { overview: o, history, forecast, directories, weak, graph } = d.data;
@@ -38,10 +43,10 @@ export default function Stats() {
           <div className="k">今日复习</div>
           <div className="v">
             {o.done_today.reviews}
-            <small>/ {o.done_today.reviews + o.planned_today}</small>
+            <small>次 · 剩余 {o.planned_today} 张</small>
           </div>
           <div className="d">
-            已用 {o.done_today.minutes} 分钟 · 到期 {o.due_today} 张
+            {o.done_today.untimed === o.done_today.reviews && o.done_today.reviews ? '未计时' : `已计时 ${o.done_today.minutes} 分钟`}{o.done_today.untimed > 0 && o.done_today.minutes > 0 && ` · ${o.done_today.untimed} 次未计时`} · 到期 {o.due_today} 张
           </div>
         </div>
         <div className="card stat">

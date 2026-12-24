@@ -1,3 +1,4 @@
+import { zoneLabel } from '../time.js';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, qs } from '../api.js';
@@ -14,13 +15,13 @@ export default function Today() {
   const side = useLoad(() => Promise.all([api.get('/review/forecast?days=14'), api.get('/stats/weak?limit=8'), api.get('/tags'), api.get('/stats/overview')]), []);
   const [custom, setCustom] = useState(false);
   useEffect(() => {
-    const refresh = () => { plan.reload(); side.reload(); };
+    const refresh = () => { plan.reload(); side.reload(); due.reload(); };
     window.addEventListener('nuonuo:reviews', refresh);
     return () => window.removeEventListener('nuonuo:reviews', refresh);
-  }, [plan.reload, side.reload]);
+  }, [plan.reload, side.reload, due.reload]);
 
-  const now = new Date();
   const p = plan.data;
+  const now = p && new Date(p.study_date);
   const [forecast, weak, tags, overview] = side.data || [];
   // 计划内已没有卡片，但还有到期或未学的卡片可以继续
   const more = p && !p.counts.remaining ? p.counts.deferred + p.counts.deferred_new : 0;
@@ -31,7 +32,7 @@ export default function Today() {
       <div className="page-head">
         <div>
           <h1>
-            {now.getMonth() + 1} 月 {now.getDate()} 日 · 星期{WEEK[now.getDay()]}
+            {now && <>{now.getUTCMonth() + 1} 月 {now.getUTCDate()} 日 · 星期{WEEK[now.getUTCDay()]}</>}
           </h1>
           <p>{overview ? `知识库共 ${overview.knowledge_points} 个知识点、${overview.cards} 张卡片 · 估计记忆保持率 ${pct(overview.estimated_retention)}${overview.streak ? ` · 已连续学习 ${overview.streak} 天` : ''}` : ' '}</p>
         </div>
@@ -49,7 +50,7 @@ export default function Today() {
       {due.data?.total > 0 && (
         <div className="card card-pad row-between" style={{ marginBottom: 16 }}>
           <strong>到期错题 · {due.data.total} 道</strong>
-          <Link className="btn primary" to="/questions?status=due">开始重做</Link>
+          <Link className="btn primary" to="/questions/redo?status=due" state={{ fromToday: true }}>开始重做</Link>
         </div>
       )}
 
@@ -64,7 +65,7 @@ export default function Today() {
       <div className="card hero">
         <div>
           <div className="row" style={{ marginBottom: 6 }}>
-            <span className="muted">今日复习</span>
+            <span className="muted">今日复习{p && ` · ${zoneLabel(p.time_zone)} · 每日 ${p.limits.day_start_hour}:00 换日`}</span>
             <span className="spacer" />
             <div style={{ width: 220 }}>
               <DirSelect value={scope.directory_id} onChange={(v) => setScope((s) => ({ ...s, directory_id: v }))} placeholder="全部目录" />
@@ -81,7 +82,7 @@ export default function Today() {
           {p && (
             <>
               <div className="hero-num">
-                {p.done.reviews} <small>/ {total}</small>
+                {p.done.reviews} <small>次已完成 · 计划剩余 {p.counts.remaining} 张</small>
               </div>
               <div className="progress" style={{ margin: '12px 0 4px', maxWidth: 520 }}>
                 <div style={{ width: `${total ? (p.done.reviews / total) * 100 : 0}%` }} />
@@ -102,20 +103,21 @@ export default function Today() {
                   预计用时 <b>{p.estimated_minutes}</b> 分钟
                 </span>
                 <span className="chip">
-                  今日已学 <b>{p.done.minutes}</b> 分钟
+                  {p.done.untimed && p.done.untimed === p.done.reviews ? '今日未计时' : `已计时 ${p.done.minutes} 分钟`}
                 </span>
               </div>
+              {p.done.untimed > 0 && <p className="small muted">{p.done.untimed} 次复习未计时，按历史平均用时估算计划额度，不计入学习时长。</p>}
               {more > 0 && (
                 <p className="small muted" style={{ marginBottom: 0 }}>
                   {p.limits.remaining_capacity === 0
-                    ? `已达到每日上限（${p.limits.daily_review_limit} 张 / ${p.limits.daily_minutes} 分钟），`
+                    ? `今日计划已完成（${p.limits.daily_minutes} 分钟预算，最多 ${p.limits.daily_capacity} 次），`
                     : '今日计划已完成，'}
                   还有 {[p.counts.deferred && `${p.counts.deferred} 张到期卡片`, p.counts.deferred_new && `${p.counts.deferred_new} 张新卡片`].filter(Boolean).join('、')}，可以继续复习。
                 </p>
               )}
               {!more && p.counts.deferred > 0 && (
                 <p className="small muted" style={{ marginBottom: 0 }}>
-                  受每日上限（{p.limits.daily_review_limit} 张 / {p.limits.daily_minutes} 分钟）限制，另有 {p.counts.deferred} 张到期卡片顺延到之后，优先安排最容易遗忘的卡片。
+                  受每日上限（{p.limits.daily_capacity} 次 / {p.limits.daily_minutes} 分钟）限制，另有 {p.counts.deferred} 张到期卡片顺延到之后，优先安排最容易遗忘的卡片。
                 </p>
               )}
             </>

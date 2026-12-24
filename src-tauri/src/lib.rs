@@ -123,7 +123,7 @@ fn start_reminders(app: AppHandle, state: Arc<AppState>) {
                 if !st.reminder_enabled {
                     return Ok(None);
                 }
-                let now = chrono::Local::now();
+                let now = util::now().with_timezone(&st.zone);
                 let today = now.format("%Y-%m-%d").to_string();
                 let Ok(at) = chrono::NaiveTime::parse_from_str(&st.reminder_time, "%H:%M") else { return Ok(None) };
                 if now.time() < at || settings::get_raw(&c, "last_reminder")?.as_deref() == Some(&format!("\"{today}\"")) {

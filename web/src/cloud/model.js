@@ -1,3 +1,4 @@
+import { studyBounds } from '../time.js';
 import { fsrs, createEmptyCard } from 'ts-fsrs';
 
 export function projectConfig(url, key) {
@@ -23,15 +24,20 @@ export function reviewPlan(row, now) {
   const states = new Map(cards.map(c => [c.card_id, { ...c }]));
   const current = daily && now >= Date.parse(daily.start) && now < Date.parse(daily.end);
   // Without a running desktop, carry the last known study-day boundary forward.
-  const end = current ? Date.parse(daily.end) : daily
+  let end = current ? Date.parse(daily.end) : daily
     ? Date.parse(daily.end) + (Math.floor((now - Date.parse(daily.end)) / day) + 1) * day : 0;
-  const start = current ? Date.parse(daily.start) : end - day;
+  let start = current ? Date.parse(daily.start) : end - day;
+  if (!current && daily?.timeZone && Number.isInteger(daily.startHour)) {
+    [start, end] = studyBounds(now, daily.timeZone, daily.startHour);
+  }
   let reviewed = 0, learned = 0;
+  let untimed = current ? daily.untimed || 0 : 0;
   for (const e of row.events) {
     const c = states.get(e.card);
     if (!c || c.created_at !== e.created || Date.parse(c.last_review) >= Date.parse(e.at)) continue;
     if (Date.parse(e.at) >= start && Date.parse(e.at) < end) {
       reviewed++;
+      if (!(e.duration_ms > 0)) untimed++;
       if (!c.state) learned++;
     }
     const f = fsrs({ request_retention: byId.get(c.kp_id).retention, maximum_interval: maximum_interval || 36500, enable_fuzz: false });
@@ -65,6 +71,6 @@ export function reviewPlan(row, now) {
     queue.push(...additions.slice(n));
   }
   const newCount = queue.filter(c => !c.state).length;
-  return { queue, done:(current ? daily.done : 0) + reviewed, deferred:due.length - queue.length + newCount,
+  return { queue, untimed, done:(current ? daily.done : 0) + reviewed, deferred:due.length - queue.length + newCount,
     unplanned:fresh.length-newCount, minutes:daily.minutes, estimated:!current || row.events.length > 0 };
 }

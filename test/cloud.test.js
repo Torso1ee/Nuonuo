@@ -7,6 +7,24 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BIN, OWNER, freePort } from './helpers.js';
 import { projectConfig, reviewPlan, reviewQueue, renderField } from '../web/src/cloud/model.js';
+import { studyBounds } from '../web/src/time.js';
+
+test('study days use the selected clock including gaps, folds and fractional offsets', () => {
+  const bounds = (now, zone, hour) => studyBounds(new Date(now),zone,hour).map(t=>new Date(t).toISOString());
+  const la = 'America/Los_Angeles';
+  assert.deepEqual(bounds('2026-03-08T09:59Z',la,2), ['2026-03-07T10:00:00.000Z','2026-03-08T10:00:00.000Z']);
+  assert.deepEqual(bounds('2026-11-01T09:15Z',la,1), ['2026-11-01T08:00:00.000Z','2026-11-02T09:00:00.000Z']);
+  assert.equal(bounds('2026-12-22T08:00Z','Asia/Kathmandu',4)[0], '2026-12-21T22:15:00.000Z');
+  assert.equal(bounds('2026-12-21T20:00Z','Asia/Shanghai',4)[0], '2026-12-21T20:00:00.000Z');
+});
+
+test('web carries the desktop time zone across a 23 hour day without another sync', () => {
+  const daily = {start:'2026-03-06T12:00Z',end:'2026-03-07T12:00Z',timeZone:'America/Los_Angeles',
+    startHour:4,fullCapacity:10,newLimit:0,queue:[]};
+  const row = {snapshot:{daily,points:[],cards:[{card_id:1,state:2,due:'2026-03-08T11:30Z'}]},events:[]};
+  assert.equal(reviewQueue(row,new Date('2026-03-08T10:59Z')).length,0);
+  assert.equal(reviewQueue(row,new Date('2026-03-08T11:00Z')).length,1);
+});
 
 test('daily plan uses the desktop budget, day boundary and exact order', () => {
   const now = new Date('2026-12-21T06:00:00Z');
@@ -82,15 +100,36 @@ test('desktop snapshot feeds web review and accepts a rating exactly once', asyn
   const [card] = reviewQueue({ snapshot, events: [] }, new Date());
   assert.ok(card);
   const events = [{ id: crypto.randomUUID(), card: card.card_id, created: card.created_at,
-    rating: 3, at: new Date().toISOString() }];
+    rating: 3, duration_ms: 12000, at: new Date().toISOString() }];
   const pending = reviewPlan({ snapshot, events }, new Date());
   assert.equal(pending.done,1);
   assert.equal((await exchange({ library, events })).applied, 1);
   const retry = await exchange({ library, events });
   assert.equal(retry.applied, 0);
   const actual = await desktopPlan();
+  assert.equal(actual.done.minutes, 0.2);
+  assert.equal(actual.done.untimed, 0);
   assert.equal(retry.snapshot.daily.done,actual.done.reviews);
   assert.equal(pending.queue.length, actual.counts.remaining);
   assert.deepEqual(retry.snapshot.daily.queue, actual.queue.map(c=>c.card_id));
   assert.equal(retry.snapshot.cards.find(c => c.card_id === card.card_id).reps, card.reps + 1);
+  const next = retry.snapshot.cards.find(c => c.card_id === actual.queue[0].card_id);
+  const legacy = {id:crypto.randomUUID(), card:next.card_id, created:next.created_at, rating:3, at:new Date().toISOString()};
+  const synced = await exchange({library, events:[legacy]});
+  assert.equal(synced.snapshot.daily.untimed, 1);
+  assert.equal(synced.snapshot.daily.capacity, snapshot.daily.capacity - 2);
+  assert.equal((await desktopPlan()).done.minutes, 0.2);
+  const changeZone = time_zone => fetch(root+'/api/v1/settings', {
+    method:'PATCH', headers:{'x-kb-owner':OWNER,'content-type':'application/json'}, body:JSON.stringify({time_zone}),
+  });
+  assert.equal((await changeZone('Invalid/Zone')).status,400);
+  for (const zone of ['Asia/Shanghai','America/Los_Angeles','Asia/Kathmandu','UTC']) {
+    assert.ok((await changeZone(zone)).ok);
+    const { daily } = (await exchange({events:[]})).snapshot;
+    const plan = await desktopPlan();
+    assert.equal(daily.timeZone,zone);
+    assert.equal(plan.time_zone,zone);
+    assert.equal(plan.day_end,daily.end);
+    assert.deepEqual(studyBounds(new Date(plan.date),zone,daily.startHour), [Date.parse(daily.start), Date.parse(daily.end)]);
+  }
 });

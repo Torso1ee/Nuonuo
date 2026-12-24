@@ -4,6 +4,7 @@ import { api, qs } from '../api.js';
 import { ErrorBox, Icon, fmtDate, useLoad, useMeta, useDialog, useToast } from '../components/ui.jsx';
 import { MdField } from '../components/KpEditor.jsx';
 import Markdown from '../components/Markdown.jsx';
+import { loadRedoIds } from './redo.js';
 import './questions.css';
 
 const outcomes = { wrong: '答错', hinted: '提示后答对', guessed: '猜对', correct: '独立答对' };
@@ -19,6 +20,12 @@ function Bank({ kp }) {
   const meta = useMeta();
   const list = useLoad(() => api.get('/questions' + qs({ status, q, mistake, offset, kp_id: kp?.id, limit: size })), [search, kp?.id]);
   const data = list.data;
+  const redoStatus = status === 'all' ? 'pending' : status;
+  const pending = useLoad(() => status === 'all'
+    ? api.get('/questions' + qs({ status: 'pending', q, mistake, kp_id: kp?.id, limit: 1 }))
+    : null, [status, q, mistake, kp?.id]);
+  const count = status === 'all' ? pending.data?.total : data?.total;
+  const canRedo = ['due', 'pending', 'mistakes'].includes(redoStatus);
   const change = (patch) => setParams(qs({ ...Object.fromEntries(params), offset: '', ...patch }));
   useEffect(() => setKeyword(q), [q]);
   useEffect(() => {
@@ -27,7 +34,13 @@ function Bank({ kp }) {
   return <>
     <div className="page-head">
       <div><h1>题库与错题</h1><p>独立答对后结束重做，错题本保留历次错因。</p></div>
-      <Link className="btn primary" to={'/questions/new' + search}><Icon name="plus" />录入题目</Link>
+      <div className="row">
+        {canRedo && !!count && !list.loading && !pending.loading && <Link className="btn primary"
+          to={'/questions/redo' + qs({ status: redoStatus, q, mistake, kp_id: kp?.id })} state={{ back: '/questions' + search }}>
+          <Icon name="play" />开始重做 · {count} 道
+        </Link>}
+        <Link className="btn" to={'/questions/new' + search}><Icon name="plus" />录入题目</Link>
+      </div>
     </div>
     <div className="row q-tabs">
       {Object.entries(tabs).map(([key, label]) =>
@@ -154,10 +167,19 @@ function Reference({ question }) {
   </div>;
 }
 
-function Practice({ question, busy, submit, cancel }) {
+function Practice({ question, busy, submit, cancel, nextLabel, skip }) {
   const [attempt, setAttempt] = useState(blank);
   const [start] = useState(Date.now);
   const [shown, setShown] = useState(false);
+  const dialog = useDialog();
+  const leave = async action => {
+    if (!nextLabel || !(attempt.answer || attempt.reason || attempt.outcome) ||
+        await dialog.confirm('本题尚未保存，离开会丢弃本题的作答。已保存的记录会保留。', { title: '离开本题', okText: '离开' })) action();
+  };
+  const actions = <>
+    {skip && <button className="btn" disabled={busy} onClick={() => leave(skip)}>跳过本题</button>}
+    <button className="btn ghost" disabled={busy} onClick={() => leave(cancel)}>{nextLabel ? '结束本轮' : shown ? '放弃本次' : '退出练习'}</button>
+  </>;
   const update = patch => setAttempt(a => ({ ...a, ...patch }));
   const reveal = () => {
     update({ duration_seconds: Math.min(86400, Math.round((Date.now() - start) / 1000)) });
@@ -167,15 +189,15 @@ function Practice({ question, busy, submit, cancel }) {
     <div className="card card-pad stack">
       <MdField label="我的作答" value={attempt.answer} onChange={answer => update({ answer })} placeholder="写下思路、粘贴草稿截图，或在纸上完成后直接核对。" />
       {!shown && <div className="row"><button className="btn primary" onClick={reveal}>核对答案并评分</button>
-        <button className="btn" onClick={cancel}>退出练习</button></div>}
+        {actions}</div>}
     </div>
     {shown && <>
       <Reference question={question} />
       <div className="card card-pad stack">
         <Evaluation value={attempt} update={update} />
         <div className="row">
-          <button className="btn primary" disabled={!attempt.outcome || busy} onClick={() => submit(attempt)}>保存作答</button>
-          <button className="btn" disabled={busy} onClick={cancel}>放弃本次</button>
+          <button className="btn primary" disabled={!attempt.outcome || busy} onClick={() => submit(attempt)}>{busy ? '保存中…' : nextLabel || '保存作答'}</button>
+          {actions}
         </div>
       </div>
     </>}
@@ -197,6 +219,97 @@ function History({ attempts }) {
       {a.reason && <><span className="label">复盘笔记</span><Markdown>{a.reason}</Markdown></>}
     </article>)}
   </div>;
+}
+
+function Stem({ question }) {
+  return <div className="card card-pad stack">
+    <h1>{question.title}</h1>
+    {question.source && <span className="muted">{question.source}</span>}
+    <Markdown>{question.stem}</Markdown>
+  </div>;
+}
+
+function Redo() {
+  const { search, state } = useLocation();
+  const filters = Object.fromEntries(new URLSearchParams(search));
+  const back = state?.fromToday ? '/' : state?.back || '/questions' + search;
+  const returnLink = <Link className="btn" replace to={back}>{state?.fromToday ? '返回今日' : '返回题库'}</Link>;
+  const queue = useLoad(() => loadRedoIds(filters), [search]);
+  if (queue.error) return <div className="stack"><ErrorBox error={queue.error} />{returnLink}</div>;
+  if (!queue.data) return <div className="muted">正在整理错题…</div>;
+  if (!queue.data.length) return <div className="card card-pad stack">
+    <h1>当前没有需要重做的题目</h1>
+    <div className="row">{returnLink}<Link className="btn primary" to="/questions?status=mistakes">查看错题本</Link></div>
+  </div>;
+  return <Round initial={queue.data} label={tabs[filters.status]} returnLink={returnLink} />;
+}
+
+function Round({ initial, label, returnLink }) {
+  const [ids, setIds] = useState(initial);
+  const [results, setResults] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const toast = useToast();
+  const index = results.length;
+  const id = ids[index];
+  const correct = results.filter(r => r.outcome === 'correct').length;
+  const skipped = results.filter(r => !r.outcome).length;
+  const saved = index - skipped;
+  const finish = ended || !id;
+  useEffect(() => { document.querySelector('.main')?.scrollTo(0, 0); }, [index, finish]);
+  const advance = outcome => setResults(previous => [...previous, { id, outcome }]);
+  const submit = async attempt => {
+    setBusy(true);
+    try {
+      await api.post('/questions/' + id + '/attempts', attempt);
+      advance(attempt.outcome);
+    } catch (error) { toast(error); }
+    finally { setBusy(false); }
+  };
+  if (finish) {
+    const retry = results.filter(r => r.outcome !== 'correct').map(r => r.id).concat(ids.slice(index));
+    return <div className="card card-pad stack">
+      <h1>{ended ? '本轮已结束' : '本轮重做完成'}</h1>
+      <div className="chips">
+        <span className="chip">已作答 <b>{saved}</b></span>
+        <span className="chip">独立答对 <b>{correct}</b></span>
+        <span className="chip">下次重做 <b>{saved - correct}</b></span>
+        <span className="chip">跳过 <b>{skipped}</b></span>
+        {ended && <span className="chip">未做 <b>{ids.length - index}</b></span>}
+      </div>
+      <p className="muted">独立答对的题目已移出待重做列表。跳过和未做的题目保留原安排。</p>
+      <div className="row">{returnLink}
+        {retry.length > 0 && <button className="btn primary" onClick={() => {
+          setIds(retry); setResults([]); setEnded(false);
+        }}>再练未掌握的 {retry.length} 道</button>}
+      </div>
+    </div>;
+  }
+  return <div className="stack">
+    <div className="card card-pad stack">
+      <div className="row" aria-live="polite"><strong>错题重做 · {label}</strong>
+        <span className="spacer" /><span className="muted">独立答对 {correct} · 跳过 {skipped}</span>
+        <strong>第 {index + 1} / {ids.length} 题</strong>
+      </div>
+      <div className="progress"><div style={{width: index / ids.length * 100 + '%'}} /></div>
+    </div>
+    <RoundQuestion key={id} id={id} busy={busy} submit={submit} skip={() => advance(null)}
+      cancel={() => setEnded(true)} nextLabel={index + 1 === ids.length ? '保存并查看结果' : '保存并下一题'} />
+  </div>;
+}
+
+function RoundQuestion({ id, ...actions }) {
+  const detail = useLoad(() => api.get('/questions/' + id), [id]);
+  if (detail.error) return <>
+    <ErrorBox error={detail.error} />
+    <div className="row">
+      <button className="btn primary" onClick={detail.reload}>重试</button>
+      <button className="btn" onClick={actions.skip}>跳过本题</button>
+      <button className="btn" onClick={actions.cancel}>结束本轮</button>
+    </div>
+  </>;
+  if (!detail.data) return <div className="muted">加载题目…</div>;
+  return <><Stem question={detail.data} /><Practice question={detail.data} {...actions} /></>;
 }
 
 function Workspace({ id }) {
@@ -250,11 +363,7 @@ function Workspace({ id }) {
         <button className="btn primary" disabled={busy} onClick={() => setMode('practice')}><Icon name="play" />{latest ? '重新作答' : '开始作答'}</button>
       </>}
     </div>
-    <div className="card card-pad stack">
-      <h1>{question.title}</h1>
-      {question.source && <span className="muted">{question.source}</span>}
-      <Markdown>{question.stem}</Markdown>
-    </div>
+    <Stem question={question} />
     {mode === 'practice' ? <Practice question={question} busy={busy} submit={record} cancel={() => setMode('detail')} /> : <>
       <div className="row">
         <Link to={'/training?question_id=' + question.id}>关联解题方法或辨析命题 →</Link>
@@ -268,5 +377,6 @@ function Workspace({ id }) {
 
 export default function Questions() {
   const { id } = useParams();
-  return <div className="page questions"><Workspace id={id} /></div>;
+  const { search } = useLocation();
+  return <div className="page questions">{id === 'redo' ? <Redo key={search} /> : <Workspace id={id} />}</div>;
 }

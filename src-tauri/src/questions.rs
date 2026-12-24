@@ -19,7 +19,7 @@ pub const MISTAKES: [&str; 10] = [
 ];
 
 fn today(c: &Connection) -> R<String> {
-    Ok(day_key(now(), settings::get(c)?.day_start_hour))
+    Ok(settings::get(c)?.study_date(now()).to_string())
 }
 fn field(v: &Value, key: &str) -> R<String> {
     let max = match key {

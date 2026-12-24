@@ -412,6 +412,8 @@ export function RelationDrafts({ value, onChange, title }) {
 /** 全部待确认建议：批量处理，并可为一批已有知识点补充发现 */
 export function SuggestionsModal({ scopeIds, onClose, onChanged }) {
   const toast = useToast();
+  const meta = useMeta();
+  const dialog = useDialog();
   const load = useLoad(() => api.get('/graph/suggestions?limit=200'), []);
   const [sel, setSel] = useState(new Set());
   const [progress, setProgress] = useState(null);
@@ -441,12 +443,14 @@ export function SuggestionsModal({ scopeIds, onClose, onChanged }) {
       toast(e);
     }
   };
-  const discover = async () => {
+  const discover = async (ai = false) => {
+    if (ai && !(await dialog.confirm(`将向已配置的 AI 服务发送所选 ${scopeIds.length} 个知识点的内容及候选摘要，每个知识点最多调用一次，可能产生费用。结果需要你确认后才会建立关系。`, {title:'批量分析关联',okText:'开始分析'}))) return;
+    const size = ai ? 5 : 50;
     let found = 0;
     try {
-      for (let i = 0; i < scopeIds.length && alive.current; i += 50) {
+      for (let i = 0; i < scopeIds.length && alive.current; i += size) {
         setProgress(`${i} / ${scopeIds.length}`);
-        found += (await api.post('/graph/suggestions/generate', { item_ids: scopeIds.slice(i, i + 50), limit: 5 })).suggestions.length;
+        found += (await api.post('/graph/suggestions/generate', { item_ids: scopeIds.slice(i, i + size), limit: 5, use_ai:ai })).suggestions.length;
       }
       toast(found ? '已更新待确认建议' : '没有发现新的关联');
     } catch (e) {
@@ -476,11 +480,14 @@ export function SuggestionsModal({ scopeIds, onClose, onChanged }) {
         <label className="check">
           <input type="checkbox" checked={list.length > 0 && chosen.length === list.length} onChange={(e) => setSel(new Set(e.target.checked ? list.map((s) => s.id) : []))} /> 全选
         </label>
-        <button className="btn sm" onClick={discover} disabled={!!progress || !scopeIds.length}>
-          <Icon name="search" size={13} /> {progress ? `查找中 ${progress}` : `为图中 ${scopeIds.length} 个知识点发现关联`}
-        </button>
+        <div className="row">
+          <span className="small muted">{progress ? '分析中 ' + progress : '选定 ' + scopeIds.length + ' 个知识点'}</span>
+          <button className="btn sm" onClick={() => discover()} disabled={!!progress || !scopeIds.length}>本机匹配</button>
+          {meta.ai.enabled ? <button className="btn sm primary" onClick={() => discover(true)} disabled={!!progress || !scopeIds.length}>AI 分析</button>
+            : <Link to="/settings?tab=ai" onClick={onClose}>配置 AI 服务</Link>}
+        </div>
       </div>
-      <p className="small muted">建议只有在接受后才会成为图谱中的关系。规则匹配只说明文字上的联系，请确认关系类型是否准确。</p>
+      <p className="small muted">上方按选定范围查找，全库待确认建议列在下方。本机匹配依据内容、标签和目录。接受前请核对关系类型和方向。</p>
       <ErrorBox error={load.error} />
       {list.map((s) => (
         <SuggestionRow

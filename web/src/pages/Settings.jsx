@@ -1,3 +1,4 @@
+import { clock, commonZones, zoneLabel } from '../time.js';
 import { useEffect, useState } from 'react';
 import { api, download, isDesktop } from '../api.js';
 import { CloudPanel } from '../cloud/Cloud.jsx';
@@ -24,6 +25,10 @@ export default function Settings() {
       const r = await api.patch('/settings', patch);
       s.setData(r);
       toast('设置已保存');
+      if ('time_zone' in patch) {
+        meta.reload();
+        window.dispatchEvent(new Event('nuonuo:reviews'));
+      }
       if ('ai_provider' in patch || 'ai_api_key' in patch || 'ai_base_url' in patch) meta.reload();
     } catch (e) {
       toast(e);
@@ -73,6 +78,19 @@ function NumField({ label, hint, value, onChange, min, max, step = 1, suffix }) 
   );
 }
 
+function ZonePicker({ d, set }) {
+  const zone = d.time_zone === 'system' ? d.system_time_zone : d.time_zone;
+  const zones = [...new Set([...Object.keys(commonZones), zone, ...(Intl.supportedValuesOf?.('timeZone') || [])])];
+  return <div className="field">
+    <label htmlFor="study-zone">学习时区</label>
+    <select id="study-zone" className="input" value={d.time_zone} onChange={e => set({time_zone:e.target.value})}>
+      <option value="system">跟随电脑（{zoneLabel(d.system_time_zone)}）</option>
+      {zones.map(z => <option key={z} value={z}>{zoneLabel(z)}</option>)}
+    </select>
+    <span className="hint">当地时间 {clock(zone).format(new Date()).slice(0,16)} · 每日 {d.day_start_hour}:00 换日。保存后按此时区统计和提醒，网页在同步后生效。</span>
+  </div>;
+}
+
 function ReviewSettings({ s, save }) {
   const [d, set] = useDraft(s);
   return (
@@ -91,6 +109,7 @@ function ReviewSettings({ s, save }) {
         <NumField label="每日新卡片" value={d.daily_new_limit} onChange={(v) => set({ daily_new_limit: v })} min={0} max={1000} suffix="张" />
         <NumField label="每日学习时长上限" value={d.daily_minutes} onChange={(v) => set({ daily_minutes: v })} min={1} max={1440} suffix="分钟" />
       </div>
+      <ZonePicker d={d} set={set} />
       <div className="grid grid-3">
         <NumField label="新一天开始于" value={d.day_start_hour} onChange={(v) => set({ day_start_hour: v })} min={0} max={23} suffix="点" hint="深夜学习时不会被算作第二天" />
         <NumField label="最长复习间隔" value={d.maximum_interval} onChange={(v) => set({ maximum_interval: v })} min={1} max={36500} suffix="天" />
@@ -106,7 +125,7 @@ function ReviewSettings({ s, save }) {
         调度算法：FSRS（自由间隔重复调度器）。它根据每张卡片的难度、稳定性和你的历史评分估计遗忘曲线，在记忆保持率降到目标值时安排复习。超出每日上限的到期卡片会按遗忘风险排序，未完成的自动顺延。
       </p>
       <div>
-        <button className="btn primary" onClick={() => save({ target_retention: d.target_retention, importance_weight: d.importance_weight, daily_review_limit: d.daily_review_limit, daily_new_limit: d.daily_new_limit, daily_minutes: d.daily_minutes, day_start_hour: d.day_start_hour, maximum_interval: d.maximum_interval, enable_fuzz: d.enable_fuzz })}>
+        <button className="btn primary" onClick={() => save({ target_retention: d.target_retention, importance_weight: d.importance_weight, daily_review_limit: d.daily_review_limit, daily_new_limit: d.daily_new_limit, daily_minutes: d.daily_minutes, day_start_hour: d.day_start_hour, time_zone: d.time_zone, maximum_interval: d.maximum_interval, enable_fuzz: d.enable_fuzz })}>
           保存
         </button>
       </div>

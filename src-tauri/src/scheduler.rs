@@ -3,7 +3,7 @@
 use crate::fsrs::{self, Card, Fsrs, STATE_LEARNING, STATE_NEW, STATE_RELEARNING};
 use crate::settings::{self, Settings};
 use crate::util::{ApiError, DAY_MS, R, iso, ms_between, now, parse_time, r3};
-use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde_json::{Value, json};
 
@@ -144,8 +144,7 @@ fn scheduler_for(importance: i64, st: &Settings) -> Fsrs {
 
 fn exam_start(st: &Settings) -> Option<DateTime<Utc>> {
     let d = NaiveDate::parse_from_str(st.exam_date.as_deref()?, "%Y-%m-%d").ok()?;
-    let naive = d.and_hms_opt(st.day_start_hour.min(23), 0, 0)?;
-    Local.from_local_datetime(&naive).earliest().map(|t| t.with_timezone(&Utc))
+    Some(st.start_of(d))
 }
 
 /// 考试模式：确保考试前至少复习一次

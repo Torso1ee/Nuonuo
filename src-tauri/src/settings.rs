@@ -1,7 +1,7 @@
 //! 用户设置（以 JSON 值存储在 settings 表中，与旧版兼容）
 
-use crate::util::{R, day_bounds};
-use chrono::{DateTime, Utc};
+use crate::util::R;
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -21,6 +21,9 @@ pub struct Settings {
     pub daily_review_limit: i64,
     pub daily_new_limit: i64,
     pub daily_minutes: i64,
+    pub time_zone: String,
+    #[serde(skip)]
+    pub zone: chrono_tz::Tz,
     pub day_start_hour: u32,
     pub exam_date: Option<String>,
     pub exam_scope: Option<ExamScope>,
@@ -46,6 +49,8 @@ impl Default for Settings {
             daily_review_limit: 200,
             daily_new_limit: 20,
             daily_minutes: 60,
+            time_zone: "system".into(),
+            zone: chrono_tz::UTC,
             day_start_hour: 4,
             exam_date: None,
             exam_scope: None,
@@ -69,6 +74,7 @@ pub const KEYS: &[&str] = &[
     "daily_review_limit",
     "daily_new_limit",
     "daily_minutes",
+    "time_zone",
     "day_start_hour",
     "exam_date",
     "exam_scope",
@@ -98,12 +104,16 @@ pub fn get(c: &Connection) -> R<Settings> {
         }
     }
     // 单个字段损坏时退回默认值
-    Ok(serde_json::from_value(base).unwrap_or_default())
+    let mut st: Settings = serde_json::from_value(base).unwrap_or_default();
+    st.zone = st.time_zone.parse().unwrap_or_else(|_| system_zone());
+    Ok(st)
 }
 
 pub fn public(c: &Connection) -> R<Value> {
     let s = get(c)?;
     let mut v = serde_json::to_value(&s).unwrap();
+    v["resolved_time_zone"] = json!(s.zone.name());
+    v["system_time_zone"] = json!(system_zone().name());
     v["ai_api_key"] = json!(if s.ai_api_key.is_empty() { "" } else { "********" });
     v["ai_api_key_set"] = json!(!s.ai_api_key.is_empty());
     Ok(v)
@@ -138,8 +148,29 @@ pub fn set_raw(c: &Connection, key: &str, value: &str) -> R<()> {
     Ok(())
 }
 
+fn system_zone() -> chrono_tz::Tz {
+    iana_time_zone::get_timezone().ok().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::UTC)
+}
+
 impl Settings {
+    // Use the first occurrence of a repeated hour, or the first valid minute after a gap.
+    pub fn start_of(&self, date: NaiveDate) -> DateTime<Utc> {
+        let mut local = date.and_hms_opt(self.day_start_hour.min(23), 0, 0).unwrap();
+        loop {
+            if let Some(t) = self.zone.from_local_datetime(&local).earliest() {
+                return t.with_timezone(&Utc);
+            }
+            local += Duration::minutes(1);
+        }
+    }
+
+    pub fn study_date(&self, at: DateTime<Utc>) -> NaiveDate {
+        let date = at.with_timezone(&self.zone).date_naive();
+        if at < self.start_of(date) { date.pred_opt().unwrap() } else { date }
+    }
+
     pub fn bounds(&self, at: DateTime<Utc>) -> (DateTime<Utc>, DateTime<Utc>) {
-        day_bounds(at, self.day_start_hour)
+        let date = self.study_date(at);
+        (self.start_of(date), self.start_of(date.succ_opt().unwrap()))
     }
 }

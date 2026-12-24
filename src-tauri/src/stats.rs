@@ -75,10 +75,10 @@ fn streak(c: &Connection, at: DateTime<Utc>) -> R<i64> {
     let days: HashSet<String> = stmt
         .query_map([since], |r| r.get::<_, String>(0))?
         .filter_map(|x| x.ok().and_then(|s| parse_time(&s)))
-        .map(|t| day_key(t, st.day_start_hour))
+        .map(|t| st.study_date(t).to_string())
         .collect();
     let mut n = 0;
-    let mut d = st.bounds(at).0.with_timezone(&chrono::Local).date_naive();
+    let mut d = st.study_date(at);
     if !days.contains(&d.to_string()) {
         d -= Duration::days(1);
     }
@@ -95,7 +95,7 @@ pub fn history(c: &Connection, days: i64, at: DateTime<Utc>) -> R<Vec<Value>> {
     let mut map: BTreeMap<String, (i64, i64, f64, i64, i64)> = BTreeMap::new();
     // 夏令时切换时相邻学习日可能相差 23 或 25 小时。
     let (start, _) = st.bounds(at);
-    let today = start.with_timezone(&chrono::Local).date_naive();
+    let today = st.study_date(at);
     for i in 0..days {
         map.insert((today - Duration::days(i)).to_string(), (0, 0, 0.0, 0, 0));
     }
@@ -105,7 +105,7 @@ pub fn history(c: &Connection, days: i64, at: DateTime<Utc>) -> R<Vec<Value>> {
     for row in rows {
         let (t, rating, state, ms) = row?;
         let Some(t) = parse_time(&t) else { continue };
-        if let Some(e) = map.get_mut(&day_key(t, st.day_start_hour)) {
+        if let Some(e) = map.get_mut(&st.study_date(t).to_string()) {
             e.0 += 1;
             if state == 0 {
                 e.1 += 1;

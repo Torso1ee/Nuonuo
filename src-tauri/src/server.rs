@@ -320,7 +320,9 @@ async fn meta(State(st): St, Extension(a): Extension<Actor>) -> Res {
     m["ratings"] = ratings;
     m["states"] = states;
     m["scopes"] = auth::scopes_json();
-    m["ai"] = ai::status(&settings::get(&c)?);
+    let prefs = settings::get(&c)?;
+    m["time_zone"] = json!(prefs.zone.name());
+    m["ai"] = ai::status(&prefs);
     m["desktop"] = json!(st.desktop.is_some() && a.kind == auth::ActorKind::Owner);
     Ok(Json(m))
 }
@@ -498,6 +500,8 @@ async fn kp_create(State(st): St, Extension(a): Extension<Actor>, b: Bytes) -> R
     let mut input = knowledge::parse_input(&c, &v, false)?;
     input.origin = Origin::of(&a);
     let id = knowledge::create(&c, input)?;
+    // A failed local suggestion must never turn a successful save into a retry.
+    let _ = suggestions::by_rules(&c, &json!({"item_id":id,"limit":3,"min_confidence":0.45}), now());
     let mut kp = knowledge::get(&c, id, false)?;
     kp["similar"] = json!(knowledge::find_similar(&c, &kp.s("title"), &kp.s("content"), Some(id), 0.6, 3)?);
     Ok((StatusCode::CREATED, Json(kp)))
@@ -845,6 +849,11 @@ async fn settings_update(State(st): St, Extension(a): Extension<Actor>, b: Bytes
     opt_int_range(&v, "daily_new_limit", 0, 1000)?;
     opt_int_range(&v, "daily_minutes", 1, 1440)?;
     opt_int_range(&v, "day_start_hour", 0, 23)?;
+    if let Some(z) = v.get("time_zone") {
+        if !z.as_str().is_some_and(|s| s == "system" || s.parse::<chrono_tz::Tz>().is_ok()) {
+            return Err(invalid("time_zone", "请选择有效的时区"));
+        }
+    }
     opt_int_range(&v, "maximum_interval", 1, 36500)?;
     for k in ["reminder_enabled", "enable_fuzz", "importance_weight", "mcp_auto_connect"] {
         opt_bool(&v, k)?;

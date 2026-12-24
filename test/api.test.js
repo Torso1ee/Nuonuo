@@ -145,6 +145,8 @@ test('题库：关联、错因、重做、备份迁移和级联删除', async ()
   const path = '/questions/' + q.id;
   const list = async params => (await owner('/questions?' + new URLSearchParams(params))).body;
   assert.equal((await list({ kp_id: kp.id, q: '展开', mistake: '计算错误', status: 'pending' })).total, 1);
+  const pendingOnMap = async () => (await owner('/graph/neighbors/' + kp.id)).body.nodes.find(n => n.id === kp.id).pending_questions;
+  assert.equal(await pendingOnMap(), 1);
   assert.equal((await list({ status: 'due' })).total, 0);
   assert.equal((await send(path, { kp_ids: [999999], title: '回滚' }, 'PATCH')).status, 400);
   assert.equal((await send(path, { solution: '1/6' }, 'PATCH')).body.title, draft.title);
@@ -152,6 +154,7 @@ test('题库：关联、错因、重做、备份迁移和级联删除', async ()
   const history = (await send(path + '/attempts', { outcome: 'correct' })).body.attempts;
   assert.equal(history.length, 2);
   assert.equal(history[1].duration_seconds, 17);
+  assert.equal(await pendingOnMap(), 0);
   assert.equal((await list({ status: 'pending' })).total, 0);
   const notebook = await list({ status: 'mistakes' });
   assert.equal(notebook.total, 1);

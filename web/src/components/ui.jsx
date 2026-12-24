@@ -1,3 +1,4 @@
+import { clock } from '../time.js';
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
@@ -289,11 +290,11 @@ export function fmtRelative(iso) {
   return diff > 0 ? `${s}后` : `${s}前`;
 }
 
+let displayClock = clock();
+export function setDisplayZone(zone) { displayClock = clock(zone); }
 export const fmtDate = (iso, withTime = false) => {
   if (!iso) return '—';
-  const d = new Date(iso);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}${withTime ? ` ${p(d.getHours())}:${p(d.getMinutes())}` : ''}`;
+  return displayClock.format(new Date(iso)).slice(0, withTime ? 16 : 10);
 };
 
 export const pct = (x, d = 0) => `${(x * 100).toFixed(d)}%`;

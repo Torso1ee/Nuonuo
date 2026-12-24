@@ -38,7 +38,7 @@ pub fn exchange(c: &Connection, input: &Value) -> R<Value> {
                 skipped += 1;
                 continue;
             }
-            scheduler::record_review(c, card, e.i("rating"), 0, "cloud", at)?;
+            scheduler::record_review(c, card, e.i("rating"), e.i("duration_ms"), "cloud", at)?;
             applied += 1;
         }
         let st = settings::get(c)?;
@@ -61,10 +61,12 @@ pub fn exchange(c: &Connection, input: &Value) -> R<Value> {
         let ids: Vec<_> = plan["queue"].as_array().into_iter().flatten().map(|r| r.i("card_id")).collect();
         let daily = json!({
             "start": iso(start), "end": iso(end), "queue": ids,
+            "timeZone": st.zone.name(), "startHour": st.day_start_hour,
             "done": plan["done"]["reviews"], "capacity": plan["limits"]["remaining_capacity"],
             "newLeft": plan["limits"]["remaining_new"], "newLimit": st.daily_new_limit,
             "fullCapacity": st.daily_review_limit.min((st.daily_minutes as f64 * 60.0 / review::avg_seconds(c)?).floor() as i64),
-            "minutes": st.daily_minutes
+            "minutes": st.daily_minutes, "untimed": plan["done"]["untimed"],
+            "dailyCapacity": plan["limits"]["daily_capacity"]
         });
         Ok(
             json!({"applied":applied,"skipped":skipped,"library":library,

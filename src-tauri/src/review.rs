@@ -6,7 +6,7 @@ use crate::scheduler::{self, MemState, STATE_COLS, decorate, retention_for, retr
 use crate::settings::{self, Settings};
 use crate::templates::card_type_name;
 use crate::util::*;
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 use serde_json::{Value, json};
@@ -68,9 +68,13 @@ fn rows(c: &Connection, where_: &str, extra: &str, p: Vec<SqlValue>) -> R<Vec<Ro
 
 /// 平均每张卡片用时（秒）
 pub fn avg_seconds(c: &Connection) -> R<f64> {
+    avg_before(c, None)
+}
+
+fn avg_before(c: &Connection, before: Option<String>) -> R<f64> {
     let (avg, n): (Option<f64>, i64) = c.query_row(
-        "SELECT AVG(duration_ms), COUNT(*) FROM (SELECT duration_ms FROM review_logs WHERE duration_ms > 0 ORDER BY id DESC LIMIT 500)",
-        [],
+        "SELECT AVG(duration_ms), COUNT(*) FROM (SELECT duration_ms FROM review_logs WHERE duration_ms > 0 AND (?1 IS NULL OR review_at < ?1) ORDER BY id DESC LIMIT 500)",
+        [before],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     Ok(if n >= 10 { (avg.unwrap_or(25000.0) / 1000.0).max(5.0) } else { 25.0 })
@@ -79,12 +83,13 @@ pub fn avg_seconds(c: &Connection) -> R<f64> {
 /// 今日已完成情况
 pub fn today_progress(c: &Connection, st: &Settings, at: DateTime<Utc>) -> R<Value> {
     let (start, end) = st.bounds(at);
-    let (reviews, cards, ms, new_cards): (i64, i64, i64, Option<i64>) = c.query_row(
-        "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms),0), SUM(CASE WHEN state = 0 THEN 1 ELSE 0 END) FROM review_logs WHERE review_at >= ?1 AND review_at < ?2",
+    let (reviews, cards, ms, new_cards, untimed): (i64, i64, i64, Option<i64>, i64) = c.query_row(
+        "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms),0), SUM(CASE WHEN state = 0 THEN 1 ELSE 0 END), COUNT(CASE WHEN duration_ms <= 0 THEN 1 END) FROM review_logs WHERE review_at >= ?1 AND review_at < ?2",
         [iso(start), iso(end)],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
-    Ok(json!({ "reviews": reviews, "cards": cards, "new_cards": new_cards.unwrap_or(0), "minutes": (ms as f64 / 600.0).round() / 100.0 }))
+    Ok(json!({ "reviews": reviews, "cards": cards, "new_cards": new_cards.unwrap_or(0),
+        "untimed": untimed, "minutes": (ms as f64 / 600.0).round() / 100.0 }))
 }
 
 /// 达到每日上限后继续复习时，每组的卡片数量
@@ -94,7 +99,7 @@ const EXTRA_BATCH: i64 = 50;
 /// extra：计划完成或达到上限后继续复习，不受每日上限约束，每次一组
 pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, extra: bool, at: DateTime<Utc>) -> R<Value> {
     let st = settings::get(c)?;
-    let (_, end) = st.bounds(at);
+    let (start, end) = st.bounds(at);
     let (w, p) = filter(c, scope)?;
     let done = today_progress(c, &st, at)?;
     let done_reviews = done.i("reviews");
@@ -125,8 +130,7 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, extra: boo
     let mut new_limit = (st.daily_new_limit - done_new).max(0);
     let mut exam = Value::Null;
     if let Some(d) = st.exam_date.as_deref().and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
-        let exam_t = Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap().with_timezone(&Utc);
-        let days_left = (ms_between(at, exam_t) / DAY_MS).ceil() as i64;
+        let days_left = (d - st.study_date(at)).num_days();
         if days_left > 0 {
             let needed = (total_new as f64 / (days_left - 1).max(1) as f64).ceil() as i64;
             exam = json!({ "exam_date": st.exam_date, "days_left": days_left, "new_cards_remaining": total_new, "suggested_new_per_day": needed });
@@ -150,9 +154,13 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, extra: boo
         vec![]
     };
 
-    let secs = avg_seconds(c)?;
-    let by_time = ((st.daily_minutes as f64 * 60.0 - done_minutes * 60.0) / secs).floor() as i64;
-    let by_count = st.daily_review_limit - done_reviews;
+    // Freeze the time-based quota for the study day. Missing timings consume a
+    // slot but are never written back as measured time.
+    let secs = avg_before(c, Some(iso(start)))?;
+    let budget = st.daily_minutes as f64 * 60.0;
+    let quota = st.daily_review_limit.min((budget / secs).floor() as i64);
+    let by_time = ((budget - done_minutes * 60.0) / secs).floor() as i64 - done.i("untimed");
+    let by_count = quota - done_reviews;
     let capacity = if extra { EXTRA_BATCH } else { by_count.min(by_time).max(0) } as usize;
 
     let review_n = due.len().min(capacity);
@@ -182,7 +190,7 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, extra: boo
     }
     let remaining = queue.len();
     let mut out = json!({
-        "date": iso(at),
+        "date": iso(at), "study_date": st.study_date(at).to_string(), "day_end": iso(end), "time_zone": st.zone.name(),
         "done": done,
         "counts": {
             "due_total": due.len(),
@@ -193,7 +201,7 @@ pub fn daily_plan(c: &Connection, scope: &Scope, include_cards: bool, extra: boo
             "deferred_new": total_new - new_n as i64,
             "remaining": remaining,
         },
-        "limits": { "daily_review_limit": st.daily_review_limit, "daily_new_limit": st.daily_new_limit, "daily_minutes": st.daily_minutes, "avg_seconds_per_card": secs.round(), "remaining_capacity": capacity, "remaining_new": new_limit },
+        "limits": { "daily_review_limit": st.daily_review_limit, "daily_new_limit": st.daily_new_limit, "daily_minutes": st.daily_minutes, "avg_seconds_per_card": secs.round(), "remaining_capacity": capacity, "remaining_new": new_limit, "daily_capacity": quota, "day_start_hour": st.day_start_hour },
         "estimated_minutes": (remaining as f64 * secs / 60.0).round(),
         "exam": exam,
     });
@@ -266,18 +274,17 @@ pub fn card_for_review(c: &Connection, card_id: i64, at: DateTime<Utc>) -> R<Val
 /// 未来 N 天每日到期卡片数量
 pub fn forecast(c: &Connection, days: i64, at: DateTime<Utc>) -> R<Value> {
     let st = settings::get(c)?;
-    let (start, _) = st.bounds(at);
+    let today = st.study_date(at);
     let days = days.clamp(1, 365);
     let mut buckets: Vec<(String, i64)> = (0..days)
         .map(|i| {
-            let d = (start + Duration::days(i)).with_timezone(&Local);
-            (format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()), 0)
+            ((today + Duration::days(i)).to_string(), 0)
         })
         .collect();
     let mut stmt = c.prepare_cached("SELECT s.due FROM card_states s JOIN cards c ON c.id = s.card_id WHERE c.suspended = 0 AND s.state != 0")?;
     for due in stmt.query_map([], |r| r.get::<_, String>(0))? {
         if let Some(d) = parse_time(&due?) {
-            let idx = (ms_between(start, d) / DAY_MS).floor() as i64;
+            let idx = (st.study_date(d) - today).num_days();
             if idx < days {
                 buckets[idx.max(0) as usize].1 += 1;
             }

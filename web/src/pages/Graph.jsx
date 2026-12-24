@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, qs } from '../api.js';
 import { useLoad, useMeta, useToast, DirSelect, ErrorBox, Icon, MasteryPill, fmtDate, fmtRelative } from '../components/ui.jsx';
 import GraphCanvas from '../components/GraphCanvas.jsx';
+import StudyMap from './StudyMap.jsx';
 import Markdown from '../components/Markdown.jsx';
 import { KpPicker, PROVENANCE, RelationModal, RelationsSection, SuggestionRow, SuggestionsModal, useDeleteRelation, useRevision } from '../components/Relations.jsx';
 import { LEVELS, LEVEL_FILL, buildView, dirName, shapePath } from '../lib/graphView.js';
@@ -37,6 +38,15 @@ async function loadGraph({ center, depth, expanded, pages, filters }) {
 }
 
 export default function Graph() {
+  const [sp] = useSearchParams();
+  const center = Number(sp.get('center'));
+  if (!center && sp.get('view') !== 'global' && !sp.has('dir') && !sp.has('tag')) {
+    return <StudyMap weak={sp.get('view') === 'weak'} />;
+  }
+  return <Network key={center || 'global'} />;
+}
+
+function Network() {
   const [sp, setSp] = useSearchParams();
   const meta = useMeta();
   const canvas = useRef(null);
@@ -55,7 +65,7 @@ export default function Graph() {
   const [showSug, setShowSug] = useState(true);
   const [list, setList] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [selected, setSelected] = useState(null); // { kind: 'node', id } | { kind: 'edge', key, id, suggested }
+  const [selected, setSelected] = useState(center ? {kind:'node',id:center} : null);
   const [modal, setModal] = useState(null); // 'new' | 'suggestions'
 
   const tags = useLoad(() => api.get('/tags'), [revision]);
@@ -119,7 +129,8 @@ export default function Graph() {
   return (
     <div className={`graph-page ${selected ? 'has-panel' : ''}`}>
       <header className="graph-bar">
-        <h1>知识图谱</h1>
+        <Link className="btn sm" to="/graph"><Icon name="back" size={14}/>知识地图</Link>
+        <h1>{center ? '局部关联' : '全局图谱'}</h1>
         <div style={{ width: 230 }}>
           <KpPicker onPick={(k) => locate(k.id)} placeholder="搜索并定位知识点…" />
         </div>
@@ -127,7 +138,7 @@ export default function Graph() {
           <div className="row">
             <span className="tag">
               以「{centerNode?.title || '…'}」为中心
-              <button onClick={() => setParams({ center: null, depth: null })} aria-label="返回全局图谱">
+              <button onClick={() => setParams({ center: null, depth: null, view:'global' })} aria-label="返回全局图谱">
                 ×
               </button>
             </span>
@@ -239,12 +250,22 @@ export default function Graph() {
         <div className="graph-main">
           <ErrorBox error={graph.error} />
           {graph.data && !data.nodes.length && <div className="empty" style={{ paddingTop: 100 }}>{activeFilters ? '没有符合筛选条件的知识点' : '还没有知识点。新建知识点后，可以在这里建立它们之间的联系。'}</div>}
-          {list ? (
+          {centerNode && !raw.edges.length && !list ? (
+            <div className="map-isolated card card-pad stack">
+              <span className="muted small">{centerNode.directory_path || '未归类'}</span>
+              <h2>{centerNode.title}</h2>
+              <p>{centerNode.degree ? '当前筛选下没有相邻知识点。' : '还没有确认过的关联。可以先查找建议，或手动添加前置、应用和易混淆关系。'}</p>
+              <div className="row">
+                <button className="btn primary" onClick={() => setModal('suggestions')}>查找关联</button>
+                <button className="btn" onClick={() => locate(center)}>查看详情</button>
+              </div>
+            </div>
+          ) : list ? (
             <NodeList data={data} showSug={showSug} onOpen={(id) => setSelected({ kind: 'node', id })} onEdge={selectEdge} />
           ) : (
             graph.data && data.nodes.length > 0 && <GraphCanvas ref={canvas} view={view} viewKey={graph.data.key} centerId={center} selected={selected} onSelectNode={selectNode} onSelectEdge={selectEdge} />
           )}
-          {!list && data.nodes.length > 0 && <Legend nodes={data.nodes} templates={meta.templates} />}
+          {!list && data.nodes.length > 0 && (!center || raw.edges.length > 0) && <Legend nodes={data.nodes} templates={meta.templates} />}
           {graph.data && data.nodes.length > 0 && (
             <div className="graph-status small muted">
               {data.nodes.length}
@@ -428,6 +449,7 @@ const FIELDS = ['content', 'formula', 'proof', 'examples', 'pitfalls', 'notes'];
 function NodePanel({ id, refreshKey, types, isCenter, canExpand, expanded, onExpand, onCenter, onOpen, onChanged, onClose }) {
   const meta = useMeta();
   const kp = useLoad(() => api.get(`/knowledge/${id}`), [id, refreshKey]);
+  const pending = useLoad(() => api.get('/questions' + qs({kp_id:id,status:'pending',limit:1})), [id,refreshKey]);
   const [full, setFull] = useState(false);
   if (kp.error) return <><PanelHead title="无法载入" onClose={onClose} /><div className="panel-body"><ErrorBox error={kp.error} /></div></>;
   if (!kp.data) return <div className="panel-body muted">加载中…</div>;
@@ -449,6 +471,8 @@ function NodePanel({ id, refreshKey, types, isCenter, canExpand, expanded, onExp
           <Link className="btn sm" to={`/kb/${id}`}>
             打开
           </Link>
+          <Link className="btn sm" to={`/questions?kp_id=${id}`}>关联题目</Link>
+          {!!pending.data?.total && <Link className="btn sm primary" to={`/questions/redo?status=pending&kp_id=${id}`}>重做 {pending.data.total} 道</Link>}
           <Link className="btn sm" to={`/kb/${id}/edit`}>
             <Icon name="edit" size={13} /> 编辑
           </Link>

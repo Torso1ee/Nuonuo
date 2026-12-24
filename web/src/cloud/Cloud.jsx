@@ -1,3 +1,4 @@
+import { clock, zoneLabel } from '../time.js';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { exchange, readLibrary } from './sync.js';
@@ -18,7 +19,7 @@ function saved() {
   } catch { return null; }
 }
 
-export default function Cloud({ desktop = false, children, reviewing = false }) {
+export default function Cloud({ desktop = false, children, timeZone, reviewing = false }) {
   const [config, configure] = useState(saved);
   const [url, setUrl] = useState(config?.url || '');
   const [key, setKey] = useState(config?.key || '');
@@ -40,6 +41,9 @@ export default function Cloud({ desktop = false, children, reviewing = false }) 
     localStorage.setItem(scope + name, checked ? 'on' : 'off');
     updatePrefs(n => n + 1);
   };
+  const zone = timeZone || row?.snapshot.daily?.timeZone;
+  const [checked, setChecked] = useState(null);
+  useEffect(() => setChecked(null), [scope]);
   const auto = enabled('auto');
   const images = enabled('images');
   const polling = useRef(false);
@@ -147,13 +151,14 @@ export default function Cloud({ desktop = false, children, reviewing = false }) 
       },
     });
     if (!background && next === old) notify('已是最新版本');
+    if (background) setChecked(Date.now());
     load(next);
     warn('');
   }
 
-  function rate(card, rating) {
+  function rate(card, rating, duration_ms) {
     return run(async () => {
-      const event = { id:crypto.randomUUID(), at:new Date().toISOString(), card:card.card_id, created:card.created_at, rating };
+      const event = { id:crypto.randomUUID(), at:new Date().toISOString(), card:card.card_id, created:card.created_at, rating, duration_ms };
       const { data } = await client.rpc('nuonuo_rate', { expected:row.revision, event_data:event }).throwOnError();
       if (data == null) throw Error(stale);
       load({ ...row, revision:data, events:[...row.events,event] });
@@ -195,10 +200,11 @@ export default function Cloud({ desktop = false, children, reviewing = false }) 
               <button className="btn primary" disabled={busy} onClick={() => run(publishFirst)}>上传到当前账号</button>
             </p>}
           </details>}
-          {row && <span>电脑发布于 {new Date(row.snapshot.published).toLocaleString()} · {row.snapshot.points.length} 个知识点 · {row.snapshot.cards.length} 张卡片</span>}
+          {row && <span>电脑发布于 {clock(zone).format(new Date(row.snapshot.published))} {zoneLabel(zone)} · {row.snapshot.points.length} 个知识点 · {row.snapshot.cards.length} 张卡片</span>}
           {desktop && <p>同步会接收网页评分，并发布本机知识点（含笔记）、启用的卡片和记忆状态。已删除卡片及早于本机最新复习的评分会跳过。</p>}
           {scope && <>
             <label><input type="checkbox" checked={auto} disabled={busy} onChange={e=>change('auto',e.target.checked)}/> 自动同步（桌面程序运行时每分钟检查，复习中暂停）</label>
+            {auto && <span className="small muted">{reviewing ? '复习中暂停检查' : checked ? '上次自动检查成功 ' + clock(zone).format(checked) : '等待首次自动检查'} · 时区可在「复习参数」修改</span>}
             <label><input type="checkbox" checked={images} disabled={busy} onChange={e=>change('images',e.target.checked)}/> 同步引用的本地图片到私有存储桶（关闭后保留已上传图片）</label>
           </>}
           <div className="row" style={{flexWrap:'wrap'}}>

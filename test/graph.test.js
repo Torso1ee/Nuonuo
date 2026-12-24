@@ -131,6 +131,9 @@ test('版本冲突、权限与幂等', async () => {
 
 test('AI 建议与已确认关系分开，可接受、修改或拒绝', async () => {
   const [a, b, c] = [await item('泊松过程', { content: '参见指数分布' }), await item('指数分布'), await item('无记忆性')];
+  const automatic = await get('/graph/suggestions?item_id=' + b);
+  assert.ok(automatic.suggestions.some(s => [s.source_id,s.target_id].includes(a) && s.provenance === 'rule'));
+  assert.ok((await get('/graph/types')).some(t => t.key === 'confused_with' && t.symmetric));
   const sug = (await tool('suggest_knowledge_relationships', { item_ids: [a] })).data.suggestions;
   const s = sug.find((x) => [x.source_id, x.target_id].includes(b));
   assert.ok(s, '正文提及应产生建议');

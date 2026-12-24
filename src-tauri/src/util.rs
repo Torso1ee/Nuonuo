@@ -2,7 +2,7 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, Params};
 use serde_json::{Map, Value, json};
@@ -99,34 +99,6 @@ pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
 
 pub fn ms_between(a: DateTime<Utc>, b: DateTime<Utc>) -> f64 {
     (b - a).num_milliseconds() as f64
-}
-
-/// 当前"学习日"的起止（本地时间 day_start_hour 点为一天的开始）
-pub fn day_bounds(at: DateTime<Utc>, start_hour: u32) -> (DateTime<Utc>, DateTime<Utc>) {
-    let local = at.with_timezone(&Local);
-    let mut date = local.date_naive();
-    let start_of = |d: NaiveDate| -> DateTime<Utc> {
-        let naive = d.and_hms_opt(start_hour.min(23), 0, 0).unwrap();
-        Local
-            .from_local_datetime(&naive)
-            .earliest()
-            .unwrap_or_else(|| Local.from_utc_datetime(&naive))
-            .with_timezone(&Utc)
-    };
-    let mut start = start_of(date);
-    if at < start {
-        date = date.pred_opt().unwrap();
-        start = start_of(date);
-    }
-    let end = start_of(date.succ_opt().unwrap());
-    (start, end)
-}
-
-/// 学习日的日期 "YYYY-MM-DD"
-pub fn day_key(at: DateTime<Utc>, start_hour: u32) -> String {
-    let (start, _) = day_bounds(at, start_hour);
-    let l = start.with_timezone(&Local);
-    format!("{:04}-{:02}-{:02}", l.year(), l.month(), l.day())
 }
 
 pub fn round_to(x: f64, decimals: i32) -> f64 {

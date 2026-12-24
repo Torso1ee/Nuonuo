@@ -1,7 +1,8 @@
+import { clock } from './time.js';
 import { useEffect, useState } from 'react';
 import { NavLink, Route, Routes, useNavigate, useLocation } from 'react-router-dom';
 import { api } from './api.js';
-import { Icon, MetaContext, useLoad, ErrorBox } from './components/ui.jsx';
+import { setDisplayZone, Icon, MetaContext, useLoad, ErrorBox } from './components/ui.jsx';
 import Today from './pages/Today.jsx';
 import Knowledge from './pages/Knowledge.jsx';
 import Training from './pages/Training.jsx';
@@ -20,10 +21,9 @@ function useReminder(navigate) {
       try {
         const s = await api.get('/settings');
         if (!s.reminder_enabled) return;
-        const now = new Date();
-        const [h, m] = s.reminder_time.split(':').map(Number);
-        if (now.getHours() * 60 + now.getMinutes() < h * 60 + m) return;
-        const key = `kb-reminded-${now.toDateString()}`;
+        const now = clock(s.resolved_time_zone).format(new Date());
+        if (now.slice(11,16) < s.reminder_time) return;
+        const key = 'kb-reminded-' + now.slice(0,10);
         let reminded = false;
         try {
           reminded = !!localStorage.getItem(key);
@@ -60,17 +60,32 @@ function useReminder(navigate) {
 }
 
 export default function App() {
-  const meta = useLoad(() => api.get('/meta'), []);
+  const meta = useLoad(async () => {
+    const data = await api.get('/meta');
+    setDisplayZone(data.time_zone);
+    return data;
+  }, []);
   const navigate = useNavigate();
   const loc = useLocation();
   const [banner, setBanner] = useReminder(navigate);
   const [due, setDue] = useState(null);
 
   useEffect(() => {
-    const refresh = () => api.get('/review/plan').then((p) => setDue(p.counts.remaining), () => {});
+    let active = true, timer;
+    const rollover = () => window.dispatchEvent(new Event('nuonuo:reviews'));
+    const refresh = () => api.get('/review/plan').then(p => {
+      if (!active) return;
+      setDue(p.counts.remaining);
+      clearTimeout(timer);
+      timer = setTimeout(rollover, Math.max(1000, Date.parse(p.day_end) - Date.now() + 100));
+    }, () => { if (active) timer = setTimeout(rollover, 60000); });
     refresh();
     window.addEventListener('nuonuo:reviews', refresh);
-    return () => window.removeEventListener('nuonuo:reviews', refresh);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      window.removeEventListener('nuonuo:reviews', refresh);
+    };
   }, [loc.pathname]);
 
   if (meta.error)
@@ -137,7 +152,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <Cloud desktop reviewing={inReview}>
+          <Cloud desktop reviewing={inReview} timeZone={meta.data.time_zone}>
           <Routes>
             <Route path="/" element={<Today />} />
             <Route path="/kb/*" element={<Knowledge />} />
